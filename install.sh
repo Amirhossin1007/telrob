@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# telrob — نصب، اپدیت، ری‌اینستال، مدیریت و حذف ربات انتقال فایل تلگرام به روبیکا
+# telrob — install, update, reinstall, manage and remove the Telegram-to-Rubika bot
 #
-# نصب اولیه (فقط همین یک فایل دانلود می‌شود؛ بقیه‌ی پروژه خودکار کلون می‌شود):
+# First install (only this file is downloaded; the rest of the project is cloned automatically):
 #   cd / && sudo curl -fsSL https://raw.githubusercontent.com/Amirhossin1007/telrob/main/install.sh -o install.sh && sudo bash install.sh install
 #
-# بعد از نصب:
-#   telrob                منوی تعاملی
-#   telrob <شماره>        اجرای گزینه همان شماره
+# After install:
+#   telrob                menu
+#   telrob <number>       run the menu item with that number
 #   telrob install | update | reinstall | uninstall
 #   telrob start|stop|restart [bot|worker|all]
 #   telrob status | logs | config
@@ -15,7 +15,7 @@ set -o pipefail
 
 REPO_URL="${TELROB_REPO:-https://github.com/Amirhossin1007/telrob.git}"
 APP_DIR="${TELROB_DIR:-/opt/telegram-to-rubika}"
-# سرویس‌ها با root اجرا می‌شوند
+# services run as root
 APP_USER="root"
 VENV_DIR="$APP_DIR/venv"
 ENV_FILE="$APP_DIR/.env"
@@ -32,7 +32,7 @@ ok()   { echo -e "${GREEN}[OK]${NC} $*"; }
 warn() { echo -e "${YELLOW}[WARN]${NC} $*"; }
 err()  { echo -e "${RED}[ERROR]${NC} $*" >&2; }
 
-# مسیر این فایل (اگر از روی فایل اجرا شده باشد؛ در حالت pipe خالی است)
+# path of this file (empty when piped)
 if [[ -f "${BASH_SOURCE[0]:-}" ]]; then
   SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 else
@@ -43,11 +43,11 @@ if [[ $EUID -ne 0 ]]; then
   if [[ -n "$SELF" ]] && command -v sudo >/dev/null 2>&1; then
     exec sudo -- bash "$SELF" "$@"
   fi
-  err "این دستور به دسترسی root نیاز دارد. با sudo اجرا کنید."
+  err "This command needs root. Run it with sudo."
   exit 1
 fi
 
-# ---------- ابزارهای کمکی ----------
+# ---------- helpers ----------
 
 is_installed() {
   [[ -f "$BOT_UNIT" && -f "$WORKER_UNIT" ]]
@@ -55,45 +55,46 @@ is_installed() {
 
 need_installed() {
   is_installed && return 0
-  err "برنامه نصب نشده است. اجرا کنید: telrob install"
+  err "telrob is not installed. Run: telrob install"
   return 1
 }
 
 check_app_files() {
   local f
   for f in telebot.py rub.py requirements.txt; do
-    [[ -f "$APP_DIR/$f" ]] || { err "فایل $f در $APP_DIR پیدا نشد."; return 1; }
+    [[ -f "$APP_DIR/$f" ]] || { err "File $f not found in $APP_DIR."; return 1; }
   done
 }
 
 ensure_git() {
   command -v git >/dev/null 2>&1 && return 0
-  info "نصب git..."
+  info "Installing git..."
   apt-get update -y -qq && apt-get install -y -qq git
 }
 
-# پروژه را در APP_DIR آماده می‌کند:
-#   - اگه git هست: کاری نمی‌کند
-#   - اگه کد قبلی بدون git هست: نسخه‌ی گیت‌هاب روی همان پوشه می‌نشیند؛ .env، سشن‌ها و فایل‌های داده دست‌نخورده می‌مانند
-#   - اگه پوشه نیست: کلون می‌شود
+# Prepares the project in APP_DIR:
+#   - already a git repo: nothing to do
+#   - existing code without git: the GitHub version is placed in the same folder;
+#     .env, sessions and data files are kept
+#   - folder missing: clone it
 ensure_repo() {
   if [[ -d "$APP_DIR/.git" ]]; then
     return 0
   fi
-  ensure_git || { err "نصب git ناموفق بود."; return 1; }
+  ensure_git || { err "Could not install git."; return 1; }
 
   if [[ -f "$APP_DIR/telebot.py" || -f "$APP_DIR/rub.py" ]]; then
     local stamp bk
     stamp="$(date +%Y%m%d-%H%M%S)"
     bk="$APP_DIR/backup-$stamp"
-    warn "کد قبلی بدون git پیدا شد. نسخه‌ی گیت‌هاب جایگزینش می‌شود و نسخه‌ی قبلی در $bk ذخیره می‌شود."
+    warn "Existing code without git found. It will be replaced with the GitHub version; the old code is saved to $bk."
     mkdir -p "$bk"
     cp -a "$APP_DIR"/*.py "$APP_DIR"/*.txt "$APP_DIR"/install.sh "$bk"/ 2>/dev/null || true
-    git -C "$APP_DIR" init -q || { err "git init ناموفق بود."; return 1; }
+    git -C "$APP_DIR" init -q || { err "git init failed."; return 1; }
     git -C "$APP_DIR" remote remove origin 2>/dev/null
     git -C "$APP_DIR" remote add origin "$REPO_URL"
-    info "دریافت نسخه‌ی گیت‌هاب..."
-    git -C "$APP_DIR" fetch -q origin || { err "دریافت از گیت‌هاب ناموفق بود."; return 1; }
+    info "Fetching the GitHub version..."
+    git -C "$APP_DIR" fetch -q origin || { err "Fetch from GitHub failed."; return 1; }
     local branch
     branch="$(git -C "$APP_DIR" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)"
     if [[ -z "$branch" ]]; then
@@ -102,24 +103,24 @@ ensure_repo() {
     fi
     branch="${branch#origin/}"
     [[ -n "$branch" ]] || branch="main"
-    git -C "$APP_DIR" checkout -q -f -B "$branch" "origin/$branch" || { err "اعمال نسخه‌ی گیت‌هاب ناموفق بود."; return 1; }
-    ok "کد به نسخه‌ی گیت‌هاب به‌روز شد (تنظیمات و سشن‌ها دست‌نخورده)"
+    git -C "$APP_DIR" checkout -q -f -B "$branch" "origin/$branch" || { err "Could not apply the GitHub version."; return 1; }
+    ok "Code updated to the GitHub version (settings and sessions untouched)"
     return 0
   fi
 
   mkdir -p "$(dirname "$APP_DIR")"
-  info "دانلود پروژه از گیت‌هاب ($REPO_URL)..."
+  info "Cloning the project from GitHub ($REPO_URL)..."
   if git clone -q "$REPO_URL" "$APP_DIR"; then
-    ok "پروژه در $APP_DIR دانلود شد"
+    ok "Project cloned to $APP_DIR"
   else
-    err "دانلود پروژه ناموفق بود. اتصال اینترنت یا آدرس ریپو را بررسی کنید."
+    err "Clone failed. Check your internet connection or the repository URL."
     return 1
   fi
 }
 
 link_command() {
   chmod +x "$APP_DIR/install.sh"
-  install -m 755 "$APP_DIR/install.sh" "$BIN_CMD" && ok "دستور telrob در $BIN_CMD نصب شد (از هر جایی قابل اجراست)"
+  install -m 755 "$APP_DIR/install.sh" "$BIN_CMD" && ok "telrob command installed at $BIN_CMD (available from anywhere)"
 }
 
 pick_services() {
@@ -127,18 +128,18 @@ pick_services() {
     bot)    SVC=("$BOT_SERVICE") ;;
     worker) SVC=("$WORKER_SERVICE") ;;
     all)    SVC=("$BOT_SERVICE" "$WORKER_SERVICE") ;;
-    *) err "سرویس نامعتبر: $1 (از bot، worker یا all استفاده کنید)"; return 1 ;;
+    *) err "Unknown service: $1 (use bot, worker or all)"; return 1 ;;
   esac
 }
 
 ask_service() {
-  echo "  1) ربات    2) worker    3) هر دو"
-  read -rp "کدام سرویس؟ " c || return 1
+  echo "  1) bot    2) worker    3) both"
+  read -rp "Which service? " c || return 1
   case "$c" in
     1) pick_services bot ;;
     2) pick_services worker ;;
     3) pick_services all ;;
-    *) warn "گزینه نامعتبر"; return 1 ;;
+    *) warn "Invalid choice"; return 1 ;;
   esac
 }
 
@@ -146,90 +147,90 @@ show_active() {
   local s
   for s in "$BOT_SERVICE" "$WORKER_SERVICE"; do
     if systemctl is-active --quiet "$s"; then
-      ok "$s: فعال"
+      ok "$s: active"
     else
-      warn "$s: غیرفعال"
+      warn "$s: inactive"
     fi
   done
 }
 
 state_summary() {
   if ! is_installed; then
-    echo "نصب نشده"
+    echo "not installed"
     return
   fi
-  echo "ربات: $(systemctl is-active "$BOT_SERVICE" 2>/dev/null || true) | worker: $(systemctl is-active "$WORKER_SERVICE" 2>/dev/null || true)"
+  echo "bot: $(systemctl is-active "$BOT_SERVICE" 2>/dev/null || true) | worker: $(systemctl is-active "$WORKER_SERVICE" 2>/dev/null || true)"
 }
 
-# ---------- نصب ----------
+# ---------- install ----------
 
 install_packages() {
-  info "نصب پیش‌نیازهای سیستم..."
+  info "Installing system packages..."
   if ! command -v apt-get >/dev/null 2>&1; then
-    err "این اسکریپت فقط روی Debian/Ubuntu پشتیبانی می‌شود."
+    err "This script only supports Debian/Ubuntu."
     return 1
   fi
   if apt-get update -y -qq && apt-get install -y -qq python3 python3-venv python3-pip git curl; then
-    ok "پیش‌نیازهای سیستم نصب شدند"
+    ok "System packages installed"
   else
-    err "نصب پیش‌نیازها ناموفق بود."
+    err "Installing system packages failed."
     return 1
   fi
 }
 
 setup_venv() {
-  info "ساخت محیط مجازی و نصب کتابخانه‌ها (ممکن است چند دقیقه طول بکشد)..."
-  [[ -d "$VENV_DIR" ]] || python3 -m venv "$VENV_DIR" || { err "ساخت محیط مجازی ناموفق بود."; return 1; }
+  info "Creating virtualenv and installing Python packages (this may take a few minutes)..."
+  [[ -d "$VENV_DIR" ]] || python3 -m venv "$VENV_DIR" || { err "Could not create the virtualenv."; return 1; }
   if "$VENV_DIR/bin/pip" install -q -U pip && "$VENV_DIR/bin/pip" install -q -U -r "$APP_DIR/requirements.txt"; then
-    ok "کتابخانه‌ها نصب/به‌روز شدند"
+    ok "Python packages installed/updated"
   else
-    err "نصب کتابخانه‌ها ناموفق بود."
+    err "Installing Python packages failed."
     return 1
   fi
   if "$VENV_DIR/bin/python" -c "from rubpy import Client" >/dev/null 2>&1; then
-    ok "rubpy $("$VENV_DIR/bin/python" -c 'import rubpy; print(rubpy.__version__)') آماده است"
+    ok "rubpy $("$VENV_DIR/bin/python" -c 'import rubpy; print(rubpy.__version__)') is ready"
   else
-    err "rubpy نصب شد ولی import نمی‌شود."
+    err "rubpy installed but cannot be imported."
     return 1
   fi
 }
 
 ask_config() {
   echo
-  info "اطلاعات ربات را وارد کنید"
-  info "API_ID و API_HASH از my.telegram.org و توکن از @BotFather"
+  info "Enter the bot settings"
+  info "API_ID and API_HASH come from my.telegram.org, the token from @BotFather"
   echo
 
   while true; do
     read -rp "API_ID: " API_ID
     [[ "$API_ID" =~ ^[0-9]+$ ]] && break
-    warn "API_ID باید فقط عدد باشد."
+    warn "API_ID must be a number."
   done
 
   while true; do
-    read -rsp "API_HASH (ورودی مخفی است): " API_HASH; echo
+    read -rsp "API_HASH (input hidden): " API_HASH; echo
     [[ "$API_HASH" =~ ^[0-9a-fA-F]{32}$ ]] && break
-    warn "API_HASH باید ۳۲ کاراکتر هگزادسیمال باشد."
+    warn "API_HASH must be 32 hexadecimal characters."
   done
 
   while true; do
-    read -rsp "BOT_TOKEN (ورودی مخفی است): " BOT_TOKEN; echo
+    read -rsp "BOT_TOKEN (input hidden): " BOT_TOKEN; echo
     [[ "$BOT_TOKEN" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] && break
-    warn "فرمت توکن معتبر نیست (مثل 123456:ABC...)."
+    warn "Invalid token format (for example 123456:ABC...)."
   done
 
   while true; do
-    read -rp "ADMIN_USER_ID (آیدی عددی تلگرام ادمین): " ADMIN_USER_ID
+    read -rp "ADMIN_USER_ID (admin's numeric Telegram ID): " ADMIN_USER_ID
     [[ "$ADMIN_USER_ID" =~ ^[0-9]+$ ]] && break
-    warn "ADMIN_USER_ID باید فقط عدد باشد."
+    warn "ADMIN_USER_ID must be a number."
   done
 
-  info "بررسی توکن ربات..."
+  info "Checking the bot token..."
   RESP="$(curl -s --max-time 10 "https://api.telegram.org/bot${BOT_TOKEN}/getMe" || true)"
   if grep -q '"ok":true' <<< "$RESP"; then
-    ok "توکن معتبر است"
+    ok "Token is valid"
   else
-    warn "بررسی توکن انجام نشد (شاید سرور به تلگرام دسترسی ندارد). ادامه می‌دهیم."
+    warn "Could not verify the token (the server may not reach Telegram). Continuing."
   fi
 
   umask 077
@@ -241,7 +242,7 @@ ADMIN_USER_ID=$ADMIN_USER_ID
 RUBIKA_SESSION=rubika_session
 ENVEOF
   umask 022
-  ok "فایل .env ذخیره شد"
+  ok ".env saved"
 }
 
 fix_permissions() {
@@ -284,30 +285,30 @@ do_install() {
   mkdir -p "$APP_DIR/downloads" "$APP_DIR/queue" "$APP_DIR/sessions"
 
   if [[ -f "$ENV_FILE" ]]; then
-    read -rp "فایل .env از قبل وجود دارد. بازنویسی شود؟ [y/N]: " a
-    if [[ "$a" =~ ^[Yy]$ ]]; then ask_config; else ok "تنظیمات قبلی حفظ شد"; fi
+    read -rp ".env already exists. Overwrite it? [y/N]: " a
+    if [[ "$a" =~ ^[Yy]$ ]]; then ask_config; else ok "Keeping existing settings"; fi
   else
     ask_config
   fi
-  [[ -f "$ENV_FILE" ]] || { err ".env ساخته نشد."; return 1; }
+  [[ -f "$ENV_FILE" ]] || { err ".env was not created."; return 1; }
 
   fix_permissions
-  info "ساخت سرویس‌های systemd..."
+  info "Creating systemd services..."
   write_units
   systemctl enable "$BOT_SERVICE" "$WORKER_SERVICE" >/dev/null 2>&1
   systemctl restart "$BOT_SERVICE" "$WORKER_SERVICE"
   link_command
   sleep 3
   show_active
-  ok "نصب انجام شد. از این به بعد فقط کافیست بنویسی: telrob"
+  ok "Install complete. From now on just run: telrob"
 }
 
 do_reinstall() {
   ensure_repo || return 1
-  warn "ری‌اینستال: محیط مجازی و سرویس‌ها از نو ساخته می‌شوند."
-  info "تنظیمات (.env)، سشن‌های کاربران و صف حفظ می‌شوند."
-  read -rp "ادامه می‌دهی؟ [y/N]: " a
-  [[ "$a" =~ ^[Yy]$ ]] || { info "لغو شد."; return 0; }
+  warn "Reinstall: the virtualenv and services will be rebuilt."
+  info "Settings (.env), user sessions and the queue are kept."
+  read -rp "Continue? [y/N]: " a
+  [[ "$a" =~ ^[Yy]$ ]] || { info "Cancelled."; return 0; }
 
   systemctl stop "$BOT_SERVICE" "$WORKER_SERVICE" 2>/dev/null
   rm -rf "$VENV_DIR"
@@ -316,7 +317,7 @@ do_reinstall() {
   do_install
 }
 
-# ---------- اپدیت و عملیات ----------
+# ---------- update and operations ----------
 
 finish_update() {
   setup_venv || return 1
@@ -326,26 +327,26 @@ finish_update() {
   systemctl restart "$BOT_SERVICE" "$WORKER_SERVICE"
   sleep 2
   show_active
-  ok "اپدیت انجام شد"
+  ok "Update complete"
 }
 
 do_update() {
-  [[ -d "$APP_DIR/.git" ]] || { err "پروژه پیدا نشد. اول نصب کنید: telrob install"; return 1; }
+  [[ -d "$APP_DIR/.git" ]] || { err "Project not found. Install first: telrob install"; return 1; }
   need_installed || return 1
   check_app_files || return 1
 
   local before after
   before="$(md5sum "$APP_DIR/install.sh" | cut -d' ' -f1)"
-  info "دریافت آخرین نسخه از گیت‌هاب..."
+  info "Fetching the latest version from GitHub..."
   if ! git -c safe.directory="$APP_DIR" -C "$APP_DIR" pull --ff-only; then
-    err "git pull انجام نشد (احتمالاً تغییرات محلی یا مخزن خصوصی بدون دسترسی)."
-    warn "تنظیمات (.env) و سشن‌ها دست‌نخورده ماندند."
+    err "git pull failed (probably local changes, or a private repo without access)."
+    warn "Settings (.env) and sessions were not touched."
     return 1
   fi
-  ok "کد به‌روز شد"
+  ok "Code updated"
   after="$(md5sum "$APP_DIR/install.sh" | cut -d' ' -f1)"
   if [[ "$before" != "$after" ]]; then
-    info "خود telrob به‌روز شد؛ ادامه با نسخه جدید..."
+    info "telrob itself was updated; continuing with the new version..."
     exec bash "$APP_DIR/install.sh" _finish_update
   fi
   finish_update
@@ -359,37 +360,37 @@ svc_action() {
     sleep 2
     show_active
   else
-    err "$act ناموفق بود. برای بررسی: telrob logs"
+    err "$act failed. Check: telrob logs"
     return 1
   fi
 }
 
 do_status() {
   if ! is_installed; then
-    warn "برنامه نصب نشده است."
+    warn "telrob is not installed."
     return 0
   fi
   echo
-  printf "%-18s %-10s %s\n" "سرویس" "وضعیت" "فعال بعد از ریبوت"
+  printf "%-18s %-10s %s\n" "service" "state" "enabled on boot"
   local s
   for s in "$BOT_SERVICE" "$WORKER_SERVICE"; do
     printf "%-18s %-10s %s\n" "$s" "$(systemctl is-active "$s" 2>/dev/null || true)" "$(systemctl is-enabled "$s" 2>/dev/null || true)"
   done
   if [[ -f "$APP_DIR/queue/tasks.jsonl" ]]; then
-    echo "فایل‌های در صف: $(grep -c . "$APP_DIR/queue/tasks.jsonl" 2>/dev/null || echo 0)"
+    echo "Files in queue: $(grep -c . "$APP_DIR/queue/tasks.jsonl" 2>/dev/null || echo 0)"
   else
-    echo "فایل‌های در صف: 0"
+    echo "Files in queue: 0"
   fi
   if [[ -f "$APP_DIR/queue/processing.json" ]]; then
-    echo "در حال آپلود: بله"
+    echo "Uploading now: yes"
   else
-    echo "در حال آپلود: خیر"
+    echo "Uploading now: no"
   fi
 }
 
 do_logs() {
   need_installed || return 1
-  info "لاگ زنده هر دو سرویس (Ctrl+C برای خروج)"
+  info "Live logs for both services (Ctrl+C to exit)"
   journalctl -u "$BOT_SERVICE" -u "$WORKER_SERVICE" -n 50 -f --no-pager
 }
 
@@ -397,7 +398,7 @@ do_config() {
   need_installed || return 1
   ask_config
   fix_permissions
-  read -rp "سرویس‌ها برای اعمال تغییرات ری‌استارت شوند؟ [Y/n]: " a
+  read -rp "Restart services to apply the changes? [Y/n]: " a
   if [[ ! "$a" =~ ^[Nn]$ ]]; then
     systemctl restart "$BOT_SERVICE" "$WORKER_SERVICE"
     sleep 2
@@ -406,10 +407,10 @@ do_config() {
 }
 
 do_uninstall() {
-  warn "این عملیات سرویس‌های ربات و دستور telrob را حذف می‌کند و ربات متوقف می‌شود."
-  read -rp "برای ادامه کلمه YES را بنویس: " a
+  warn "This removes the bot services and the telrob command. The bot will stop."
+  read -rp "Type YES to continue: " a
   if [[ "$a" != "YES" ]]; then
-    info "لغو شد."
+    info "Cancelled."
     return 0
   fi
 
@@ -419,70 +420,70 @@ do_uninstall() {
   systemctl daemon-reload
   systemctl reset-failed 2>/dev/null
   rm -f "$BIN_CMD"
-  ok "سرویس‌ها و دستور telrob حذف شدند."
+  ok "Services and the telrob command were removed."
 
   echo
-  warn "پوشه‌ی پروژه ($APP_DIR) شامل کد، .env، سشن روبیکای کاربران، آمار و فایل‌های دانلودشده است."
-  read -rp "پوشه هم حذف شود؟ [y/N]: " b
+  warn "The project folder ($APP_DIR) holds the code, .env, user Rubika sessions, stats and downloaded files."
+  read -rp "Delete the project folder too? [y/N]: " b
   if [[ "$b" =~ ^[Yy]$ ]]; then
-    read -rp "برای حذف کامل کلمه DELETE را بنویس: " c
+    read -rp "Type DELETE to confirm the full removal: " c
     if [[ "$c" == "DELETE" && -n "$APP_DIR" && "$APP_DIR" != "/" ]]; then
       nohup bash -c "sleep 2; rm -rf -- '$APP_DIR'" >/dev/null 2>&1 &
-      ok "پوشه‌ی پروژه بعد از خروج حذف می‌شود."
+      ok "The project folder will be removed after this exits."
       exit 0
     fi
-    info "پوشه نگه داشته شد."
+    info "Project folder kept."
   fi
-  info "برای نصب دوباره: telrob install (یا همان دستور curl)"
+  info "To install again: telrob install (or use the curl command)"
 }
 
 usage() {
   cat << USAGE_END
-استفاده از telrob:
+Usage: telrob
 
-  telrob                     منوی تعاملی
-  telrob <شماره>             اجرای گزینه همان شماره (مثلاً telrob 7 = وضعیت)
-  telrob install             نصب (کلون پروژه + نصب کامل)
-  telrob update              اپدیت از گیت‌هاب و کتابخانه‌ها
-  telrob reinstall           ساخت دوباره‌ی محیط و سرویس‌ها (تنظیمات و سشن‌ها حفظ)
-  telrob uninstall           حذف سرویس‌ها و دستور telrob
+  telrob                     interactive menu
+  telrob <number>            run the menu item with that number (e.g. telrob 7 = status)
+  telrob install             install (clone project + full setup)
+  telrob update              update from GitHub and Python packages
+  telrob reinstall           rebuild the virtualenv and services (settings and sessions kept)
+  telrob uninstall           remove the services and the telrob command
   telrob start   [bot|worker|all]
   telrob stop    [bot|worker|all]
   telrob restart [bot|worker|all]
   telrob status
   telrob logs
-  telrob config              ویرایش تنظیمات (.env)
+  telrob config              edit settings (.env)
 
-شماره‌های منو:
+Menu numbers:
   1) install    2) update    3) start     4) stop     5) restart
   6) reinstall  7) status    8) logs      9) config  10) uninstall
-  0) خروج
+  0) exit
 USAGE_END
 }
 
-# ---------- منوی تعاملی ----------
+# ---------- interactive menu ----------
 
 menu() {
   local c
   while true; do
     echo
     echo "=============================================="
-    echo " telrob — انتقال فایل تلگرام به روبیکا"
-    echo " وضعیت: $(state_summary)"
+    echo " telrob — Telegram to Rubika file transfer"
+    echo " Status: $(state_summary)"
     echo "=============================================="
-    echo " 1) نصب  ·  telrob install"
-    echo " 2) اپدیت (گیت‌هاب + کتابخانه‌ها)  ·  telrob update"
-    echo " 3) روشن کردن  ·  telrob start"
-    echo " 4) خاموش کردن  ·  telrob stop"
-    echo " 5) ری‌استارت  ·  telrob restart"
-    echo " 6) ری‌اینستال  ·  telrob reinstall"
-    echo " 7) وضعیت  ·  telrob status"
-    echo " 8) لاگ زنده  ·  telrob logs"
-    echo " 9) ویرایش تنظیمات (.env)  ·  telrob config"
-    echo "10) حذف کامل  ·  telrob uninstall"
-    echo " 0) خروج"
+    echo " 1) Install  ·  telrob install"
+    echo " 2) Update (GitHub + packages)  ·  telrob update"
+    echo " 3) Start  ·  telrob start"
+    echo " 4) Stop  ·  telrob stop"
+    echo " 5) Restart  ·  telrob restart"
+    echo " 6) Reinstall  ·  telrob reinstall"
+    echo " 7) Status  ·  telrob status"
+    echo " 8) Live logs  ·  telrob logs"
+    echo " 9) Edit settings (.env)  ·  telrob config"
+    echo "10) Uninstall  ·  telrob uninstall"
+    echo " 0) Exit"
     echo
-    read -rp "شماره گزینه: " c || exit 0
+    read -rp "Choose: " c || exit 0
     case "$c" in
       1)  do_install ;;
       2)  do_update ;;
@@ -495,17 +496,17 @@ menu() {
       9)  do_config ;;
       10) do_uninstall ;;
       0)  exit 0 ;;
-      *)  warn "گزینه نامعتبر" ;;
+      *)  warn "Invalid choice" ;;
     esac
   done
 }
 
-# ---------- ورودی ----------
+# ---------- entry point ----------
 
 main() {
   local cmd="${1:-}"
 
-  # شماره‌ی گزینه‌ها به نام دستور تبدیل می‌شود
+  # menu numbers map to command names
   case "$cmd" in
     1)  cmd=install ;;
     2)  cmd=update ;;
@@ -520,8 +521,8 @@ main() {
     0)  exit 0 ;;
   esac
 
-  # اگر این فایل نسخه‌ی داخل پروژه نیست (مثلاً از curl یا /tmp اجرا شده)،
-  # نسخه‌ی داخل پروژه را اجرا کن (بعد از کلون در صورت نیاز)
+  # If this file is not the copy inside the project (e.g. run via curl or from /),
+  # run the project copy instead (cloning first when needed)
   if [[ "$cmd" != "_finish_update" && "$SELF" != "$APP_DIR/install.sh" ]]; then
     case "$cmd" in
       install|reinstall|update|"")
@@ -530,7 +531,7 @@ main() {
     if [[ -f "$APP_DIR/install.sh" ]]; then
       exec bash "$APP_DIR/install.sh" "$cmd" "${@:2}"
     fi
-    err "پروژه‌ای در $APP_DIR پیدا نشد. اول نصب کنید: telrob install"
+    err "No project found in $APP_DIR. Install first: telrob install"
     exit 1
   fi
 
@@ -539,7 +540,7 @@ main() {
       if is_installed; then
         menu
       else
-        info "برنامه نصب نیست؛ نصب شروع می‌شود."
+        info "telrob is not installed; starting the install."
         do_install || exit 1
         menu
       fi
@@ -556,7 +557,7 @@ main() {
     menu)      menu ;;
     _finish_update) finish_update ;;
     help|-h|--help) usage ;;
-    *) err "دستور نامعتبر: $cmd"; usage; exit 1 ;;
+    *) err "Unknown command: $cmd"; usage; exit 1 ;;
   esac
 }
 
