@@ -21,3 +21,6 @@ stats.json
 venv/
 __pycache__/
 *.pyc
+
+# backups made by installer
+backup-*/
