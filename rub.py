@@ -816,8 +816,6 @@ def _run_tg_loop(loop: asyncio.AbstractEventLoop) -> None:
 def worker_loop() -> None:
     global _tg_loop
 
-    ensure_session()
-
     _tg_loop = asyncio.new_event_loop()
     tg_thread = threading.Thread(target=_run_tg_loop, args=(_tg_loop,), daemon=True)
     tg_thread.start()
