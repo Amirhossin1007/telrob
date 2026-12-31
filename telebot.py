@@ -58,30 +58,30 @@ MAX_DOWNLOAD_RETRIES = 2
 STATE_TTL_SECONDS = 15 * 60  # ۱۵ دقیقه انقضای stateهای نیمه‌کاره
 
 # ─── State های موقت (همه دارای created_at برای TTL) ─────────────────────────
-pending_confirmations: Dict[int, Dict[str, Any]] = {}   # original_msg_id <- info
-pending_username_input: Dict[int, Dict[str, Any]] = {}  # user_id <- info
-pending_target_confirm: Dict[int, Dict[str, Any]] = {}  # user_id <- info
-login_state: Dict[int, Dict[str, Any]] = {}             # user_id <- state
-grouped_replied: Dict[int, float] = {}                  # grouped_id <- timestamp
+pending_confirmations: Dict[int, Dict[str, Any]] = {}   # original_msg_id -> info
+pending_username_input: Dict[int, Dict[str, Any]] = {}  # user_id -> info
+pending_target_confirm: Dict[int, Dict[str, Any]] = {}  # user_id -> info
+login_state: Dict[int, Dict[str, Any]] = {}             # user_id -> state
+grouped_replied: Dict[int, float] = {}                  # grouped_id -> timestamp
 
 # ─── کنترل دانلودهای فعال در این پروسس ────────────────────────────────────────
-user_dl_workers: Dict[int, asyncio.Task] = {}           # user_id <- asyncio.Task
-active_dl_cancel_events: Dict[int, asyncio.Event] = {}  # task_id <- Event
-_last_queue_texts: Dict[int, str] = {}                  # task_id <- last edited queue text
+user_dl_workers: Dict[int, asyncio.Task] = {}           # user_id -> asyncio.Task
+active_dl_cancel_events: Dict[int, asyncio.Event] = {}  # task_id -> Event
+_last_queue_texts: Dict[int, str] = {}                  # task_id -> last edited queue text
 
 # ─── Bot API HTTP (aiohttp + HTML) ────────────────────────────────────────────
 TG_API_BASE = f"https://api.telegram.org/bot{BOT_TOKEN}"
 _http_session: Optional[aiohttp.ClientSession] = None
 
 
-async def _get_http_session() <- aiohttp.ClientSession:
+async def _get_http_session() -> aiohttp.ClientSession:
     global _http_session
     if _http_session is None or _http_session.closed:
         _http_session = aiohttp.ClientSession()
     return _http_session
 
 
-def _make_styled_inline_keyboard(rows: list) <- dict:
+def _make_styled_inline_keyboard(rows: list) -> dict:
     keyboard = []
     for row in rows:
         kb_row = []
@@ -94,7 +94,7 @@ def _make_styled_inline_keyboard(rows: list) <- dict:
     return {"inline_keyboard": keyboard}
 
 
-def _make_styled_reply_keyboard(rows: list, resize: bool = True, one_time: bool = False) <- dict:
+def _make_styled_reply_keyboard(rows: list, resize: bool = True, one_time: bool = False) -> dict:
     keyboard = []
     for row in rows:
         kb_row = []
@@ -109,7 +109,7 @@ def _make_styled_reply_keyboard(rows: list, resize: bool = True, one_time: bool 
     return {"keyboard": keyboard, "resize_keyboard": resize, "one_time_keyboard": one_time}
 
 
-def _empty_inline() <- dict:
+def _empty_inline() -> dict:
     return {"inline_keyboard": []}
 
 
@@ -118,7 +118,7 @@ async def bot_api_send(
     text: str,
     reply_markup: Optional[dict] = None,
     parse_mode: str = "HTML",
-) <- Optional[int]:
+) -> Optional[int]:
     payload: Dict[str, Any] = {
         "chat_id": int(chat_id),
         "text": text,
@@ -145,7 +145,7 @@ async def bot_api_edit(
     reply_markup: Optional[dict] = None,
     parse_mode: str = "HTML",
     important: bool = False,
-) <- bool:
+) -> bool:
     if not chat_id or not message_id:
         return False
     payload: Dict[str, Any] = {
@@ -188,7 +188,7 @@ async def bot_api_edit(
     return False
 
 
-async def bot_api_delete(chat_id: int, message_id: int) <- bool:
+async def bot_api_delete(chat_id: int, message_id: int) -> bool:
     try:
         session = await _get_http_session()
         async with session.post(
@@ -205,7 +205,7 @@ async def bot_api_delete(chat_id: int, message_id: int) <- bool:
 
 # ─── سشن تلگرام ربات ──────────────────────────────────────────────────────────
 
-def _load_session() <- StringSession:
+def _load_session() -> StringSession:
     if SESSION_FILE.exists():
         saved = SESSION_FILE.read_text(encoding="utf-8").strip()
         if saved:
@@ -216,7 +216,7 @@ def _load_session() <- StringSession:
     return StringSession()
 
 
-def _save_session(c: TelegramClient) <- None:
+def _save_session(c: TelegramClient) -> None:
     try:
         s = c.session.save()
         if s:
@@ -225,14 +225,14 @@ def _save_session(c: TelegramClient) <- None:
         print(f"⚠️ خطا در ذخیره session: {e}")
 
 
-def _delete_session() <- None:
+def _delete_session() -> None:
     SESSION_FILE.unlink(missing_ok=True)
 
 
 client = TelegramClient(_load_session(), API_ID, API_HASH, flood_sleep_threshold=60)
 
 
-async def send_error_report(stage: str, detail: str, error: str) <- None:
+async def send_error_report(stage: str, detail: str, error: str) -> None:
     try:
         await bot_api_send(
             ADMIN_USER_ID,
@@ -248,15 +248,15 @@ async def send_error_report(stage: str, detail: str, error: str) <- None:
 
 # ─── سشن روبیکا per-user ─────────────────────────────────────────────────────
 
-def get_user_session_path(user_id: int) <- Path:
+def get_user_session_path(user_id: int) -> Path:
     return SESSIONS_DIR / f"{user_id}"
 
 
-def get_user_session_name(user_id: int) <- str:
+def get_user_session_name(user_id: int) -> str:
     return str(get_user_session_path(user_id))
 
 
-def user_has_session(user_id: int) <- bool:
+def user_has_session(user_id: int) -> bool:
     base = get_user_session_path(user_id)
     for suffix in ("", ".session", ".sqlite", ".rp"):
         p = base.with_suffix(suffix)
@@ -269,7 +269,7 @@ def user_has_session(user_id: int) <- bool:
     return False
 
 
-def delete_user_session(user_id: int) <- None:
+def delete_user_session(user_id: int) -> None:
     base = get_user_session_path(user_id)
     for suffix in ("", ".session", ".sqlite", ".rp", ".json"):
         p = base.with_suffix(suffix)
@@ -281,7 +281,7 @@ def delete_user_session(user_id: int) <- None:
                 print(f"خطا در حذف سشن: {e}")
 
 
-def _cleanup_incomplete_session(user_id: int) <- None:
+def _cleanup_incomplete_session(user_id: int) -> None:
     base = get_user_session_path(user_id)
     deleted = False
     for suffix in ("", ".session", ".sqlite", ".rp", ".json"):
@@ -296,7 +296,7 @@ def _cleanup_incomplete_session(user_id: int) <- None:
         print(f"سشن ناقص کاربر {user_id} پاکسازی شد")
 
 
-def get_user_rubika_info(user_id: int) <- Optional[Dict[str, Any]]:
+def get_user_rubika_info(user_id: int) -> Optional[Dict[str, Any]]:
     if not user_has_session(user_id):
         return None
     try:
@@ -327,7 +327,7 @@ def get_user_rubika_info(user_id: int) <- Optional[Dict[str, Any]]:
         return None
 
 
-def normalize_phone(raw: str) <- Optional[str]:
+def normalize_phone(raw: str) -> Optional[str]:
     """تبدیل فرمت‌های +98912... / 98912... / +980912... / 980912... / 0912... / 912... به 98912XXXXXXX."""
     s = raw.strip().replace(" ", "").replace("-", "")
     if s.startswith("+"):
@@ -347,18 +347,18 @@ def normalize_phone(raw: str) <- Optional[str]:
 
 # ─── ابزارهای کمکی UI ─────────────────────────────────────────────────────────
 
-def is_admin_user(user_id: int) <- bool:
+def is_admin_user(user_id: int) -> bool:
     return int(user_id) == int(ADMIN_USER_ID)
 
 
-def get_main_keyboard(is_admin: bool = False) <- dict:
+def get_main_keyboard(is_admin: bool = False) -> dict:
     rows = [[{"text": "👤 مدیریت اکانت‌ها"}, {"text": "📋 فایل‌های من"}]]
     if is_admin:
         rows.append([{"text": "⚙️ پنل مدیریت"}])
     return _make_styled_reply_keyboard(rows, resize=True, one_time=False)
 
 
-def get_admin_panel_keyboard() <- dict:
+def get_admin_panel_keyboard() -> dict:
     return _make_styled_reply_keyboard(
         [
             [{"text": "📊 آمار کلی"}, {"text": "👥 کاربران"}],
@@ -369,7 +369,7 @@ def get_admin_panel_keyboard() <- dict:
     )
 
 
-def get_destination_keyboard_markup(original_msg_id: int) <- dict:
+def get_destination_keyboard_markup(original_msg_id: int) -> dict:
     return _make_styled_inline_keyboard([
         [{"text": "✅ 💾 ارسال به سیو مسیج", "callback_data": f"dest_saved:{original_msg_id}", "style": "success"}],
         [{"text": "👤 ارسال به یوزرنیم دیگران", "callback_data": f"dest_other:{original_msg_id}", "style": "primary"}],
@@ -377,7 +377,7 @@ def get_destination_keyboard_markup(original_msg_id: int) <- dict:
     ])
 
 
-def get_target_confirm_keyboard_markup(original_msg_id: int) <- dict:
+def get_target_confirm_keyboard_markup(original_msg_id: int) -> dict:
     return _make_styled_inline_keyboard([
         [{"text": "✅ تایید و ارسال", "callback_data": f"target_confirm:{original_msg_id}", "style": "success"}],
         [{"text": "✏️ تغییر یوزرنیم", "callback_data": f"target_edit:{original_msg_id}", "style": "primary"}],
@@ -385,29 +385,29 @@ def get_target_confirm_keyboard_markup(original_msg_id: int) <- dict:
     ])
 
 
-def get_task_cancel_markup(task_id: int, label: str = "🔴 لغو عملیات") <- dict:
+def get_task_cancel_markup(task_id: int, label: str = "🔴 لغو عملیات") -> dict:
     return _make_styled_inline_keyboard([
         [{"text": label, "callback_data": f"cancel_task:{task_id}", "style": "danger"}]
     ])
 
 
-def get_back_keyboard_markup() <- dict:
+def get_back_keyboard_markup() -> dict:
     return _make_styled_reply_keyboard([[{"text": "🔴 بازگشت", "style": "danger"}]], one_time=False)
 
 
-def get_account_mgmt_keyboard_no_account() <- dict:
+def get_account_mgmt_keyboard_no_account() -> dict:
     return _make_styled_inline_keyboard([
         [{"text": "➕ اضافه کردن اکانت", "callback_data": "acct_add", "style": "success"}],
     ])
 
 
-def get_account_mgmt_keyboard_has_account() <- dict:
+def get_account_mgmt_keyboard_has_account() -> dict:
     return _make_styled_inline_keyboard([
         [{"text": "🗑 حذف و لاگ‌اوت", "callback_data": "acct_logout", "style": "danger"}],
     ])
 
 
-def get_phone_confirm_keyboard() <- dict:
+def get_phone_confirm_keyboard() -> dict:
     return _make_styled_inline_keyboard([
         [
             {"text": "✅ تایید", "callback_data": "phone_confirm_yes", "style": "success"},
@@ -416,7 +416,7 @@ def get_phone_confirm_keyboard() <- dict:
     ])
 
 
-def get_logout_confirm_keyboard() <- dict:
+def get_logout_confirm_keyboard() -> dict:
     return _make_styled_inline_keyboard([
         [
             {"text": "✅ بله، لاگ‌اوت کن", "callback_data": "acct_logout_confirm", "style": "danger"},
@@ -425,7 +425,7 @@ def get_logout_confirm_keyboard() <- dict:
     ])
 
 
-def get_add_account_keyboard() <- dict:
+def get_add_account_keyboard() -> dict:
     return _make_styled_reply_keyboard(
         [
             [{"text": "📱 شیر کردن شماره", "request_contact": True}],
@@ -436,17 +436,17 @@ def get_add_account_keyboard() <- dict:
     )
 
 
-def get_login_cancel_keyboard() <- dict:
+def get_login_cancel_keyboard() -> dict:
     return _make_styled_reply_keyboard([[{"text": "🔴 انصراف", "style": "danger"}]], one_time=False)
 
 
-def format_progress_bar(percent: float, width: int = 20) <- str:
+def format_progress_bar(percent: float, width: int = 20) -> str:
     percent = max(0.0, min(100.0, percent))
     filled = int(width * percent / 100)
     return f"[{'█' * filled}{'▒' * (width - filled)}]"
 
 
-def get_media_info(message: Message) <- Optional[Dict[str, Any]]:
+def get_media_info(message: Message) -> Optional[Dict[str, Any]]:
     if not message.media:
         return None
     media = message.media
@@ -489,7 +489,7 @@ def get_media_info(message: Message) <- Optional[Dict[str, Any]]:
     return None
 
 
-def _status_label_fa(status: str, queue_pos: int = 0, total_queued: int = 0) <- str:
+def _status_label_fa(status: str, queue_pos: int = 0, total_queued: int = 0) -> str:
     if status == "waiting_download":
         return "⏳ در انتظار دانلود"
     if status == "downloading":
@@ -511,19 +511,19 @@ def _status_label_fa(status: str, queue_pos: int = 0, total_queued: int = 0) <- 
 
 # ─── نمایش آمار و پنل مدیریت ──────────────────────────────────────────────────
 
-def _opt_dur(val: Any) <- str:
+def _opt_dur(val: Any) -> str:
     return db.format_duration_persian(float(val)) if val and float(val) > 0 else "—"
 
 
-def _opt_spd(val: Any) <- str:
+def _opt_spd(val: Any) -> str:
     return db.format_speed(float(val)) if val and float(val) > 0 else "—"
 
 
-def _opt_size(val: Any) <- str:
+def _opt_size(val: Any) -> str:
     return db.format_size(int(val)) if val and int(val) > 0 else "—"
 
 
-def format_stats_message(snap: Dict[str, Any]) <- str:
+def format_stats_message(snap: Dict[str, Any]) -> str:
     total_done = snap["total_done"]
     total_failed_dl = snap["total_failed_dl"]
     total_failed_ul = snap["total_failed_ul"]
@@ -602,7 +602,7 @@ def format_stats_message(snap: Dict[str, Any]) <- str:
     )
 
 
-async def show_admin_panel(chat_id: int) <- None:
+async def show_admin_panel(chat_id: int) -> None:
     snap = db.get_stats_snapshot()
     counts = snap["counts"]
     finished = snap["total_done"] + snap["total_failed"]
@@ -633,7 +633,7 @@ async def show_admin_panel(chat_id: int) <- None:
     await bot_api_send(chat_id, text, reply_markup=get_admin_panel_keyboard())
 
 
-async def _send_long_html(chat_id: int, text: str, reply_markup: Optional[dict] = None) <- None:
+async def _send_long_html(chat_id: int, text: str, reply_markup: Optional[dict] = None) -> None:
     if len(text) <= 3900:
         await bot_api_send(chat_id, text, reply_markup=reply_markup)
         return
@@ -651,12 +651,12 @@ async def _send_long_html(chat_id: int, text: str, reply_markup: Optional[dict] 
         await bot_api_send(chat_id, ch, reply_markup=(reply_markup if i == len(chunks) - 1 else None))
 
 
-async def show_admin_stats(chat_id: int) <- None:
+async def show_admin_stats(chat_id: int) -> None:
     snap = db.get_stats_snapshot()
     await _send_long_html(chat_id, format_stats_message(snap), reply_markup=get_admin_panel_keyboard())
 
 
-async def show_admin_users(chat_id: int) <- None:
+async def show_admin_users(chat_id: int) -> None:
     snap = db.get_stats_snapshot()
     users = snap["users"]
     if not users:
@@ -725,7 +725,7 @@ def _build_tasks_list_view(tasks: List[Dict[str, Any]], is_admin_view: bool = Fa
     return "\n".join(lines), _make_styled_inline_keyboard(buttons)
 
 
-async def show_my_files(chat_id: int, user_id: int, edit_msg_id: Optional[int] = None) <- None:
+async def show_my_files(chat_id: int, user_id: int, edit_msg_id: Optional[int] = None) -> None:
     tasks = db.get_user_active_tasks(user_id)
     text, markup = _build_tasks_list_view(tasks, is_admin_view=False)
     if edit_msg_id:
@@ -734,7 +734,7 @@ async def show_my_files(chat_id: int, user_id: int, edit_msg_id: Optional[int] =
         await bot_api_send(chat_id, text, reply_markup=markup)
 
 
-async def show_admin_queue(chat_id: int, edit_msg_id: Optional[int] = None) <- None:
+async def show_admin_queue(chat_id: int, edit_msg_id: Optional[int] = None) -> None:
     tasks = db.get_all_active_tasks()
     text, markup = _build_tasks_list_view(tasks, is_admin_view=True)
     if edit_msg_id:
@@ -745,7 +745,7 @@ async def show_admin_queue(chat_id: int, edit_msg_id: Optional[int] = None) <- N
 
 # ─── صفحه مدیریت اکانت ────────────────────────────────────────────────────────
 
-async def show_account_management(chat_id: int, user_id: int, edit_msg_id: Optional[int] = None) <- None:
+async def show_account_management(chat_id: int, user_id: int, edit_msg_id: Optional[int] = None) -> None:
     if user_has_session(user_id):
         loop = asyncio.get_running_loop()
         info = await loop.run_in_executor(None, get_user_rubika_info, user_id)
@@ -817,7 +817,7 @@ async def fast_download(
     file_size: int,
     cancel_event: asyncio.Event,
     on_progress=None,
-) <- Optional[Path]:
+) -> Optional[Path]:
     location, dc_id = _get_file_location(message)
     if location is None or file_size <= 0:
         async def _prog(c, t):
@@ -932,7 +932,7 @@ async def progress_display_task(
     done_event: asyncio.Event,
     display_name: str,
     target_display: str,
-) <- None:
+) -> None:
     start_time = time.time()
     last_sample_time = start_time
     last_bytes = 0
@@ -1003,7 +1003,7 @@ async def progress_display_task(
         await asyncio.sleep(1.5)
 
 
-def _format_queued_text(task_id: int, display_name: str, target_display: str, pos: int, total: int, file_size: int) <- str:
+def _format_queued_text(task_id: int, display_name: str, target_display: str, pos: int, total: int, file_size: int) -> str:
     eta_sec = db.estimate_upload_seconds(file_size)
     eta_line = f"\n⏱ تخمین زمان آپلود: ~{db.format_duration_persian(eta_sec)}" if eta_sec else ""
     pos_line = f"نفر <b>{pos}</b> از <b>{total}</b>" if total > 1 else "نوبت بعدی (آماده شروع)"
@@ -1017,7 +1017,7 @@ def _format_queued_text(task_id: int, display_name: str, target_display: str, po
     )
 
 
-async def _run_single_download(task: Dict[str, Any]) <- None:
+async def _run_single_download(task: Dict[str, Any]) -> None:
     task_id = int(task["id"])
     chat_id = int(task["chat_id"])
     original_msg_id = int(task["original_msg_id"])
@@ -1241,7 +1241,7 @@ async def _run_single_download(task: Dict[str, Any]) <- None:
         active_dl_cancel_events.pop(task_id, None)
 
 
-async def _user_download_loop(user_id: int) <- None:
+async def _user_download_loop(user_id: int) -> None:
     try:
         while True:
             task = db.claim_next_download_for_user(user_id)
@@ -1252,7 +1252,7 @@ async def _user_download_loop(user_id: int) <- None:
         user_dl_workers.pop(user_id, None)
 
 
-def _ensure_user_download_worker(user_id: int) <- None:
+def _ensure_user_download_worker(user_id: int) -> None:
     existing = user_dl_workers.get(user_id)
     if existing and not existing.done():
         return
@@ -1267,7 +1267,7 @@ async def enqueue_download_task(
     file_info: Dict[str, Any],
     rubika_target: str,
     target_display: str,
-) <- None:
+) -> None:
     if not user_has_session(user_id):
         text = "⚠️ برای ارسال فایل ابتدا باید اکانت روبیکا خود را اضافه کنید."
         markup = _make_styled_inline_keyboard([
@@ -1323,7 +1323,7 @@ async def enqueue_download_task(
 
 # ─── مانیتور صف آپلود و پاکسازی TTL ──────────────────────────────────────────
 
-async def queue_position_monitor() <- None:
+async def queue_position_monitor() -> None:
     """به‌روزرسانی خودکار موقعیت فایل‌های queued در پیام ثابت خودشان."""
     while True:
         try:
@@ -1359,7 +1359,7 @@ async def queue_position_monitor() <- None:
         await asyncio.sleep(2.0)
 
 
-async def state_cleanup_task() <- None:
+async def state_cleanup_task() -> None:
     """پاکسازی stateهای نیمه‌کاره و disconnect کلاینت‌های لاگین رهاشده."""
     while True:
         await asyncio.sleep(60.0)
@@ -1397,7 +1397,7 @@ async def state_cleanup_task() <- None:
 
 # ─── هندلرهای لاگین روبیکا (حفظ کامل جریان قبلی) ─────────────────────────────
 
-async def handle_login_phone_input(event) <- None:
+async def handle_login_phone_input(event) -> None:
     user_id = event.sender_id
     text = (event.text or "").strip()
     state = login_state.get(user_id, {})
@@ -1423,7 +1423,7 @@ async def handle_login_phone_input(event) <- None:
     )
 
 
-async def _proceed_send_otp(chat_id: int, user_id: int, phone: str) <- None:
+async def _proceed_send_otp(chat_id: int, user_id: int, phone: str) -> None:
     login_state[user_id]["state"] = "otp"
     login_state[user_id]["otp_attempts"] = 0
     login_state[user_id]["created_at"] = time.time()
@@ -1474,7 +1474,7 @@ async def _proceed_send_otp(chat_id: int, user_id: int, phone: str) <- None:
         )
 
 
-async def handle_login_passkey_input(event) <- None:
+async def handle_login_passkey_input(event) -> None:
     from rubpy.crypto import Crypto
 
     user_id = event.sender_id
@@ -1524,7 +1524,7 @@ async def handle_login_passkey_input(event) <- None:
         )
 
 
-async def handle_login_otp_input(event) <- None:
+async def handle_login_otp_input(event) -> None:
     from Crypto.PublicKey import RSA
     from Crypto.Signature import pkcs1_15
     from rubpy.crypto import Crypto
@@ -1865,7 +1865,7 @@ async def text_handler(event: events.NewMessage.Event):
     )
 
 
-async def handle_username_input(event) <- None:
+async def handle_username_input(event) -> None:
     user_id = event.sender_id
     input_info = pending_username_input.get(user_id)
     if not input_info:
@@ -2237,7 +2237,7 @@ async def callback_handler(event: events.CallbackQuery.Event):
 
 # ─── main ─────────────────────────────────────────────────────────────────────
 
-async def _notify_recovered_downloads(recovered: List[Dict[str, Any]]) <- None:
+async def _notify_recovered_downloads(recovered: List[Dict[str, Any]]) -> None:
     for t in recovered:
         fp = t.get("file_path")
         if fp:
@@ -2263,7 +2263,7 @@ async def _notify_recovered_downloads(recovered: List[Dict[str, Any]]) <- None:
         await bot_api_edit(chat_id, msg_id, text, reply_markup=_empty_inline())
 
 
-async def main() <- None:
+async def main() -> None:
     from telethon.errors import (
         AuthKeyDuplicatedError,
         AuthKeyError,
