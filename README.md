@@ -12,7 +12,7 @@
 ## نصب (یک خط)
 
 ```bash
-cd / && sudo curl -fsSL https://raw.githubusercontent.com/Amirhossin1007/telrob/main/install.sh -o install.sh && sudo bash install.sh install
+sudo curl -fsSL https://raw.githubusercontent.com/Amirhossin1007/telrob/main/install.sh -o /root/install.sh && sudo bash /root/install.sh install
 ```
 
 فقط فایل `install.sh` روی `/` (ریشه‌ی سیستم) دانلود می‌شود. بقیه‌ی کارها خودکار انجام می‌شود: پروژه در `/opt/telegram-to-rubika` قرار می‌گیرد (اگه از قبل بود، کد به نسخه‌ی گیت‌هاب به‌روز می‌شود و `.env`، سشن‌ها و آمار دست‌نخورده می‌مانند)، پیش‌نیازها و محیط مجازی نصب می‌شوند، تنظیمات پرسیده می‌شود و سرویس‌ها ساخته می‌شوند. دستور `telrob` هم در `/usr/local/bin/telrob` قرار می‌گیرد.

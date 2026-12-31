@@ -2,7 +2,7 @@
 # telrob — install, update, reinstall, manage and remove the Telegram-to-Rubika bot
 #
 # First install (only this file is downloaded; the rest of the project is cloned automatically):
-#   cd / && sudo curl -fsSL https://raw.githubusercontent.com/Amirhossin1007/telrob/main/install.sh -o install.sh && sudo bash install.sh install
+#   sudo curl -fsSL https://raw.githubusercontent.com/Amirhossin1007/telrob/main/install.sh -o /root/install.sh && sudo bash /root/install.sh install
 #
 # After install:
 #   telrob                menu
