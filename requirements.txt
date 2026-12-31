@@ -1,0 +1,7 @@
+telethon
+python-dotenv
+aiohttp
+aiofiles
+requests
+pycryptodome
+rubpy==7.3.5

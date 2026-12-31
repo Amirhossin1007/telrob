@@ -1,0 +1,23 @@
+# secrets & config
+.env
+.env.*
+*.pem
+*.key
+
+# rubika / telegram sessions
+sessions/
+bot_session.txt
+*.session
+*.sqlite
+*.rp
+
+# runtime data
+downloads/
+queue/
+stats.json
+*.log
+
+# python / venv
+venv/
+__pycache__/
+*.pyc
