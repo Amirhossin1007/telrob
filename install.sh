@@ -61,7 +61,7 @@ need_installed() {
 
 check_app_files() {
   local f
-  for f in telebot.py rub.py requirements.txt; do
+  for f in telebot.py rub.py queue_db.py requirements.txt; do
     [[ -f "$APP_DIR/$f" ]] || { err "File $f not found in $APP_DIR."; return 1; }
   done
 }
@@ -75,7 +75,7 @@ ensure_git() {
 # Prepares the project in APP_DIR:
 #   - already a git repo: nothing to do
 #   - existing code without git: the GitHub version is placed in the same folder;
-#     .env, sessions and data files are kept
+#     .env, sessions, queue.db and data files are kept
 #   - folder missing: clone it
 ensure_repo() {
   if [[ -d "$APP_DIR/.git" ]]; then
@@ -104,7 +104,7 @@ ensure_repo() {
     branch="${branch#origin/}"
     [[ -n "$branch" ]] || branch="main"
     git -C "$APP_DIR" checkout -q -f -B "$branch" "origin/$branch" || { err "Could not apply the GitHub version."; return 1; }
-    ok "Code updated to the GitHub version (settings and sessions untouched)"
+    ok "Code updated to the GitHub version (settings, database and sessions untouched)"
     return 0
   fi
 
@@ -282,7 +282,7 @@ do_install() {
   check_app_files || return 1
   install_packages || return 1
   setup_venv || return 1
-  mkdir -p "$APP_DIR/downloads" "$APP_DIR/queue" "$APP_DIR/sessions"
+  mkdir -p "$APP_DIR/downloads" "$APP_DIR/sessions"
 
   if [[ -f "$ENV_FILE" ]]; then
     read -rp ".env already exists. Overwrite it? [y/N]: " a
@@ -306,7 +306,7 @@ do_install() {
 do_reinstall() {
   ensure_repo || return 1
   warn "Reinstall: the virtualenv and services will be rebuilt."
-  info "Settings (.env), user sessions and the queue are kept."
+  info "Settings (.env), user sessions and queue.db are kept."
   read -rp "Continue? [y/N]: " a
   [[ "$a" =~ ^[Yy]$ ]] || { info "Cancelled."; return 0; }
 
@@ -340,7 +340,7 @@ do_update() {
   info "Fetching the latest version from GitHub..."
   if ! git -c safe.directory="$APP_DIR" -C "$APP_DIR" pull --ff-only; then
     err "git pull failed (probably local changes, or a private repo without access)."
-    warn "Settings (.env) and sessions were not touched."
+    warn "Settings (.env), database and sessions were not touched."
     return 1
   fi
   ok "Code updated"
@@ -376,15 +376,17 @@ do_status() {
   for s in "$BOT_SERVICE" "$WORKER_SERVICE"; do
     printf "%-18s %-10s %s\n" "$s" "$(systemctl is-active "$s" 2>/dev/null || true)" "$(systemctl is-enabled "$s" 2>/dev/null || true)"
   done
-  if [[ -f "$APP_DIR/queue/tasks.jsonl" ]]; then
-    echo "Files in queue: $(grep -c . "$APP_DIR/queue/tasks.jsonl" 2>/dev/null || echo 0)"
+  if [[ -f "$APP_DIR/queue.db" && -x "$VENV_DIR/bin/python" ]]; then
+    "$VENV_DIR/bin/python" - "$APP_DIR" << 'PYEOF' 2>/dev/null || echo "Queue DB: unavailable"
+import sys
+sys.path.insert(0, sys.argv[1])
+import queue_db
+c = queue_db.get_queue_counts()
+print(f"Downloading: {c['downloading']} (waiting: {c['waiting_download']})")
+print(f"Upload queue: {c['queued']} | Uploading now: {'yes' if c['uploading'] else 'no'}")
+PYEOF
   else
-    echo "Files in queue: 0"
-  fi
-  if [[ -f "$APP_DIR/queue/processing.json" ]]; then
-    echo "Uploading now: yes"
-  else
-    echo "Uploading now: no"
+    echo "Queue DB: not created yet"
   fi
 }
 
@@ -423,7 +425,7 @@ do_uninstall() {
   ok "Services and the telrob command were removed."
 
   echo
-  warn "The project folder ($APP_DIR) holds the code, .env, user Rubika sessions, stats and downloaded files."
+  warn "The project folder ($APP_DIR) holds the code, .env, user Rubika sessions, queue.db and downloaded files."
   read -rp "Delete the project folder too? [y/N]: " b
   if [[ "$b" =~ ^[Yy]$ ]]; then
     read -rp "Type DELETE to confirm the full removal: " c
@@ -521,7 +523,7 @@ main() {
     0)  exit 0 ;;
   esac
 
-  # If this file is not the copy inside the project (e.g. run via curl or from /),
+  # If this file is not the copy inside the project (e.g. run via curl or from /root),
   # run the project copy instead (cloning first when needed)
   if [[ "$cmd" != "_finish_update" && "$SELF" != "$APP_DIR/install.sh" ]]; then
     case "$cmd" in
