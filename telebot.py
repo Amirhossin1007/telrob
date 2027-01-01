@@ -1288,6 +1288,18 @@ async def fast_download(
                         pass
             except asyncio.CancelledError:
                 raise
+            except FloodWaitError as e:
+                wait_s = max(int(getattr(e, "seconds", 1) or 1), 1)
+                if wait_s <= 30 and not cancel_event.is_set() and not failed[0]:
+                    print(f"[Download] Chunk {idx} FloodWait ({wait_s}s), waiting and retrying...", flush=True)
+                    chunk_queue.appendleft(idx)
+                    await asyncio.sleep(wait_s + 1)
+                    continue
+                failed[0] = True
+                if failed_err[0] is None:
+                    failed_err[0] = e
+                print(f"[Download] Chunk {idx} FloodWait ({wait_s}s) too long.", flush=True)
+                return
             except Exception as e:
                 failed[0] = True
                 if failed_err[0] is None:
@@ -1609,8 +1621,18 @@ async def _run_single_download(task: Dict[str, Any]) -> None:
                 break
             except FloodWaitError as e:
                 done_event.set()
-                last_error = f"Telegram FloodWait ({e.seconds}s)"
+                wait_s = max(int(getattr(e, "seconds", 1) or 1), 1)
+                last_error = f"Telegram FloodWait ({wait_s}s)"
                 await _stop_monitor(monitor_task)
+                if wait_s <= 30 and attempt < MAX_DOWNLOAD_RETRIES and not cancel_event.is_set():
+                    if status_msg_id:
+                        await bot_api_edit(
+                            chat_id, status_msg_id,
+                            f"⏳ تلگرام {db.fa_num(wait_s)} ثانیه مکث خواست. بعد از توقف کوتاه ادامه می‌دهم...",
+                            reply_markup=get_task_cancel_kb(task_id, "🛑 لغو دانلود"),
+                        )
+                    await asyncio.sleep(wait_s + 1)
+                    continue
                 break
             except Exception as e:
                 done_event.set()
