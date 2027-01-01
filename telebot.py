@@ -369,12 +369,15 @@ async def bot_api_send(
     reply_markup: Optional[dict] = None,
     reply_to_message_id: Optional[int] = None,
     parse_mode: str = "HTML",
+    disable_preview: bool = False,
 ) -> Optional[int]:
     payload: Dict[str, Any] = {
         "chat_id": int(chat_id),
         "text": text,
         "parse_mode": parse_mode,
     }
+    if disable_preview:
+        payload["link_preview_options"] = {"is_disabled": True}
     if reply_markup is not None:
         payload["reply_markup"] = json.dumps(reply_markup)
     if reply_to_message_id:
@@ -403,6 +406,7 @@ async def bot_api_edit(
     reply_markup: Optional[dict] = None,
     parse_mode: str = "HTML",
     important: bool = False,
+    disable_preview: bool = False,
 ) -> bool:
     if not chat_id or not message_id:
         return False
@@ -412,6 +416,8 @@ async def bot_api_edit(
         "text": text,
         "parse_mode": parse_mode,
     }
+    if disable_preview:
+        payload["link_preview_options"] = {"is_disabled": True}
     if reply_markup is not None:
         payload["reply_markup"] = json.dumps(reply_markup)
 
@@ -2892,7 +2898,12 @@ async def _cancel_active_step(chat_id: int, user_id: int) -> bool:
             )
         else:
             has_sess = user_has_session(user_id)
-            await bot_api_send(chat_id, _main_menu_text(has_sess), reply_markup=get_main_keyboard(is_admin_user(user_id), has_session=has_sess))
+            await bot_api_send(
+                chat_id,
+                _main_menu_text(has_sess),
+                reply_markup=get_main_keyboard(is_admin_user(user_id), has_session=has_sess),
+                disable_preview=True,
+            )
         return True
     if user_id in admin_input_state:
         ast_data = admin_input_state.pop(user_id)
@@ -3242,6 +3253,7 @@ async def start_handler(event: events.NewMessage.Event):
             event.chat_id,
             _main_menu_text(has_sess),
             reply_markup=get_main_keyboard(is_admin_user(user_id), has_session=has_sess),
+            disable_preview=True,
         )
     except Exception as e:
         print(f"[start_handler] Error for {user_id}: {e}", flush=True)
@@ -3793,6 +3805,7 @@ async def text_handler(event: events.NewMessage.Event):
                 event.chat_id,
                 _main_menu_text(has_sess),
                 reply_markup=get_main_keyboard(True, has_session=has_sess),
+                disable_preview=True,
             )
             return
 
@@ -3867,6 +3880,7 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
             message.id,
             _main_menu_text(has_sess),
             reply_markup=get_main_keyboard(is_admin, has_session=has_sess),
+            disable_preview=True,
         )
         return
 
@@ -3905,6 +3919,7 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
             message.id,
             _main_menu_text(has_sess),
             reply_markup=get_main_keyboard(is_admin, has_session=has_sess),
+            disable_preview=True,
         )
         return
 
