@@ -17,6 +17,7 @@ import os
 import shutil
 import time
 import zipfile
+from collections import deque
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -70,8 +71,8 @@ DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 PARTS_DIR.mkdir(parents=True, exist_ok=True)
 SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
 
-NUM_CONNECTIONS = 12
-REQUESTS_PER_CONNECTION = 6
+NUM_CONNECTIONS = 6
+REQUESTS_PER_CONNECTION = 2
 CHUNK_SIZE = 512 * 1024
 ZIP_COPY_BUF = 4 * 1024 * 1024
 MAX_DOWNLOAD_RETRIES = 2
@@ -1264,43 +1265,40 @@ async def fast_download(
         result = await client.download_media(message, file=str(output_path), progress_callback=_prog_fb)
         return Path(result) if result else None
 
-    chunk_queue = list(range(num_parts))
-    queue_lock = asyncio.Lock()
+    chunk_queue = deque(range(num_parts))
     loop = asyncio.get_running_loop()
 
-    async def connection_worker(sender, sem):
+    async def connection_worker(sender):
         while True:
-            async with queue_lock:
-                if not chunk_queue or cancel_event.is_set() or failed[0]:
-                    return
-                idx = chunk_queue.pop(0)
+            if not chunk_queue or cancel_event.is_set() or failed[0]:
+                return
+            idx = chunk_queue.popleft()
             offset = idx * CHUNK_SIZE
-            async with sem:
-                if cancel_event.is_set():
-                    return
-                try:
-                    result = await sender.send(
-                        GetFileRequest(location=location, offset=offset, limit=CHUNK_SIZE, cdn_supported=False)
-                    )
-                    chunk_data = result.bytes
-                    await loop.run_in_executor(None, lambda d=chunk_data, o=offset: os.pwrite(fd, d, o))
-                    bytes_done[0] += len(chunk_data)
-                    if on_progress:
-                        try:
-                            await on_progress(bytes_done[0], file_size)
-                        except Exception:
-                            pass
-                except asyncio.CancelledError:
-                    raise
-                except Exception as e:
-                    failed[0] = True
+            try:
+                result = await sender.send(
+                    GetFileRequest(location=location, offset=offset, limit=CHUNK_SIZE, cdn_supported=False)
+                )
+                chunk_data = result.bytes
+                await loop.run_in_executor(None, lambda d=chunk_data, o=offset: os.pwrite(fd, d, o))
+                bytes_done[0] += len(chunk_data)
+                if on_progress:
+                    try:
+                        await on_progress(bytes_done[0], file_size)
+                    except Exception:
+                        pass
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                failed[0] = True
+                if failed_err[0] is None:
                     failed_err[0] = e
-                    print(f"[Download] Chunk {idx} error: {e}", flush=True)
-                    return
+                print(f"[Download] Chunk {idx} error: {e}", flush=True)
+                return
 
     workers = [
-        asyncio.create_task(connection_worker(s, asyncio.Semaphore(REQUESTS_PER_CONNECTION)))
+        asyncio.create_task(connection_worker(s))
         for s in senders
+        for _ in range(REQUESTS_PER_CONNECTION)
     ]
     try:
         pending_w = set(workers)
@@ -3294,4 +3292,9 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        import uvloop
+        print("[Bot] Using uvloop event loop.", flush=True)
+        uvloop.run(main())
+    except ImportError:
+        asyncio.run(main())
