@@ -77,8 +77,28 @@ ensure_git() {
 #   - existing code without git: the GitHub version is placed in the same folder;
 #     .env, sessions, queue.db and data files are kept
 #   - folder missing: clone it
+configure_sparse_checkout() {
+  local g=(git -c safe.directory="$APP_DIR" -C "$APP_DIR")
+  "${g[@]}" config core.sparseCheckout true >/dev/null 2>&1 || return 0
+  if "${g[@]}" sparse-checkout init --no-cone >/dev/null 2>&1; then
+    "${g[@]}" sparse-checkout set /telebot.py /rub.py /queue_db.py /requirements.txt /install.sh >/dev/null 2>&1 || true
+  else
+    mkdir -p "$APP_DIR/.git/info"
+    cat > "$APP_DIR/.git/info/sparse-checkout" << 'SCEOF'
+/telebot.py
+/rub.py
+/queue_db.py
+/requirements.txt
+/install.sh
+SCEOF
+    "${g[@]}" read-tree -mu HEAD >/dev/null 2>&1 || true
+  fi
+  rm -f "$APP_DIR/README.md" "$APP_DIR/.gitignore" "$APP_DIR/.gitattributes" "$APP_DIR/LICENSE"
+}
+
 ensure_repo() {
   if [[ -d "$APP_DIR/.git" ]]; then
+    configure_sparse_checkout
     return 0
   fi
   ensure_git || { err "Could not install git."; return 1; }
@@ -104,6 +124,7 @@ ensure_repo() {
     branch="${branch#origin/}"
     [[ -n "$branch" ]] || branch="main"
     git -C "$APP_DIR" checkout -q -f -B "$branch" "origin/$branch" || { err "Could not apply the GitHub version."; return 1; }
+    configure_sparse_checkout
     ok "Code updated to the GitHub version (settings, database and sessions untouched)"
     return 0
   fi
@@ -111,6 +132,7 @@ ensure_repo() {
   mkdir -p "$(dirname "$APP_DIR")"
   info "Cloning the project from GitHub ($REPO_URL)..."
   if git clone -q "$REPO_URL" "$APP_DIR"; then
+    configure_sparse_checkout
     ok "Project cloned to $APP_DIR"
   else
     err "Clone failed. Check your internet connection or the repository URL."
@@ -318,6 +340,7 @@ do_reinstall() {
 # ---------- update and operations ----------
 
 finish_update() {
+  configure_sparse_checkout
   setup_venv || return 1
   fix_permissions
   write_units
