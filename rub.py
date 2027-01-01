@@ -605,7 +605,7 @@ def _format_upload_text(
     if eta_sec > 0:
         lines.append(f"▫️ تخمین باقی‌مانده: {db.format_eta_fa(eta_sec)}")
     if min_total_sec > 0 and max_total_sec >= min_total_sec:
-        lines.append(f"▫️ بازه‌ی کل (با تلاش مجدد و مکث): {db.format_eta_fa(min_total_sec)} تا {db.format_eta_fa(max_total_sec)}")
+        lines.append(f"▫️ زمان تقریبی: {db.format_eta_fa(min_total_sec)} تا {db.format_eta_fa(max_total_sec)}")
     return "\n".join(lines)
 
 
@@ -873,8 +873,7 @@ def process_task(task: Dict[str, Any]) -> None:
                             f"▫️ کد: <code>#{task_id}</code>\n"
                             f"▫️ فایل: <code>{db.escape_html(display_name)}</code>\n"
                             f"▫️ وضعیت: {db.format_parts_strip(parts_state, total_parts)}\n\n"
-                            f"⏳ در حال آماده‌سازی پارت {db.fa_num(part_idx)} از {db.fa_num(total_parts)} "
-                            f"(مکث {db.fa_num(int(INTER_PART_DELAY_SEC))} ثانیه‌ای)..."
+                            f"⏳ در حال آماده‌سازی پارت {db.fa_num(part_idx)} از {db.fa_num(total_parts)}..."
                         ),
                         reply_markup=_inline_cancel_markup(task_id),
                     )
@@ -993,10 +992,10 @@ def process_task(task: Dict[str, Any]) -> None:
                                     chat_id,
                                     status_msg_id,
                                     (
-                                        f"🔁 <b>تلاش خودکار مجدد ({db.fa_num(retry_num)} از {db.fa_num(AUTO_PART_RETRIES)})</b>\n\n"
+                                        f"🔁 <b>در حال تلاش مجدد برای پارت {db.fa_num(part_idx)}</b>\n\n"
                                         f"▫️ کد: <code>#{task_id}</code>\n"
                                         f"▫️ فایل: <code>{db.escape_html(part_display_name)}</code>\n"
-                                        f"روبیکا مکث کرد؛ پس از {db.fa_num(int(AUTO_RETRY_COOLDOWN_SEC))} ثانیه دوباره ارسال می‌شود."
+                                        "در حال ارسال مجدد..."
                                     ),
                                     reply_markup=_inline_cancel_markup(task_id),
                                 )

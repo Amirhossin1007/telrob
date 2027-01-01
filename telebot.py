@@ -1050,7 +1050,7 @@ def _build_send_confirm_text(file_info: Dict[str, Any]) -> str:
         if zip_on and not is_zip and ext not in ALREADY_COMPRESSED_EXTS:
             lines.extend(["", "اگر پس از فشرده‌سازی زیر 99MB شود، یک‌جا ارسال می‌شود."])
         elif not zip_on:
-            lines.extend(["", "هر پارت داخل یک فایل ZIP بدون فشرده‌سازی قرار می‌گیرد."])
+            lines.extend(["", "هر پارت به‌صورت فایل ZIP ارسال می‌شود."])
     elif total_parts > 1:
         summary = db.format_part_sizes_summary(part_sizes)
         lines.append(f"▫️ پارت‌بندی: روشن ({db.fa_num(total_parts)} پارت)")
@@ -2227,7 +2227,7 @@ async def _run_single_download(task: Dict[str, Any]) -> None:
                     if status_msg_id:
                         await bot_api_edit(
                             chat_id, status_msg_id,
-                            f"⏳ تلگرام {db.fa_num(wait_s)} ثانیه مکث خواست. بعد از توقف کوتاه ادامه می‌دهم...",
+                            "⏳ دانلود به‌زودی ادامه پیدا می‌کند...",
                             reply_markup=get_task_cancel_kb(task_id, "🛑 لغو دانلود"),
                         )
                     await asyncio.sleep(wait_s + 1)
