@@ -26,11 +26,11 @@ BOT_UNIT="/etc/systemd/system/${BOT_SERVICE}.service"
 WORKER_UNIT="/etc/systemd/system/${WORKER_SERVICE}.service"
 SVC=()
 
-GREEN='\033[0;32m'; RED='\033[0;31m'; CYAN='\033[0;36m'; YELLOW='\033[1;33m'; NC='\033[0m'
-info() { echo -e "${CYAN}[INFO]${NC} $*"; }
-ok()   { echo -e "${GREEN}[OK]${NC} $*"; }
-warn() { echo -e "${YELLOW}[WARN]${NC} $*"; }
-err()  { echo -e "${RED}[ERROR]${NC} $*" >&2; }
+GREEN='\033[0;32m'; RED='\033[0;31m'; CYAN='\033[0;36m'; YELLOW='\033[1;33m'; BOLD='\033[1m'; DIM='\033[2m'; NC='\033[0m'
+info() { echo -e "  ${CYAN}●${NC} $*"; }
+ok()   { echo -e "  ${GREEN}✓${NC} $*"; }
+warn() { echo -e "  ${YELLOW}!${NC} $*"; }
+err()  { echo -e "  ${RED}✗${NC} $*" >&2; }
 
 # path of this file (empty when piped)
 if [[ -f "${BASH_SOURCE[0]:-}" ]]; then
@@ -463,27 +463,75 @@ USAGE_END
 
 # ---------- interactive menu ----------
 
+badge_for_svc() {
+  local st
+  st="$(systemctl is-active "$1" 2>/dev/null || true)"
+  if [[ "$st" == "active" ]]; then
+    echo -e "${GREEN}● active${NC}"
+  else
+    echo -e "${RED}● ${st:-inactive}${NC}"
+  fi
+}
+
+menu_disk_line() {
+  if [[ -d "$APP_DIR" ]]; then
+    df -h "$APP_DIR" 2>/dev/null | awk 'NR==2 {print $4 " free / " $2 " total (" $5 " used)"}'
+  else
+    df -h / 2>/dev/null | awk 'NR==2 {print $4 " free / " $2 " total (" $5 " used)"}'
+  fi
+}
+
+menu_queue_line() {
+  if [[ -f "$APP_DIR/queue.db" && -x "$VENV_DIR/bin/python" ]]; then
+    "$VENV_DIR/bin/python" - "$APP_DIR" << 'PYEOF' 2>/dev/null || echo "unavailable"
+import sys
+sys.path.insert(0, sys.argv[1])
+import queue_db
+c = queue_db.get_queue_counts()
+p = " (paused)" if c["paused"] else ""
+print(f"UL:{c['uploading']}  Q:{c['queued']}  DL:{c['downloading']}  ERR:{c['failed_upload']}{p}")
+PYEOF
+  else
+    echo "not initialized"
+  fi
+}
+
 menu() {
   local c
   while true; do
+    clear 2>/dev/null || true
+    echo -e "${CYAN}┌──────────────────────────────────────────────────────┐${NC}"
+    echo -e "${CYAN}│${NC}  ${BOLD}telrob${NC}  ${DIM}•${NC}  Telegram → Rubika Relay Manager            ${CYAN}│${NC}"
+    echo -e "${CYAN}├──────────────────────────────────────────────────────┤${NC}"
+    if is_installed; then
+      echo -e "${CYAN}│${NC}  Bot:    $(badge_for_svc "$BOT_SERVICE")    Worker: $(badge_for_svc "$WORKER_SERVICE")"
+      echo -e "${CYAN}│${NC}  Queue:  ${YELLOW}$(menu_queue_line)${NC}"
+      echo -e "${CYAN}│${NC}  Disk:   ${DIM}$(menu_disk_line)${NC}"
+    else
+      echo -e "${CYAN}│${NC}  Status: ${YELLOW}not installed${NC}"
+    fi
+    echo -e "${CYAN}└──────────────────────────────────────────────────────┘${NC}"
     echo
-    echo "=============================================="
-    echo " telrob — Telegram to Rubika file transfer"
-    echo " Status: $(state_summary)"
-    echo "=============================================="
-    echo " 1) Install  ·  telrob install"
-    echo " 2) Update (GitHub + packages)  ·  telrob update"
-    echo " 3) Start  ·  telrob start"
-    echo " 4) Stop  ·  telrob stop"
-    echo " 5) Restart  ·  telrob restart"
-    echo " 6) Reinstall  ·  telrob reinstall"
-    echo " 7) Status  ·  telrob status"
-    echo " 8) Live logs  ·  telrob logs"
-    echo " 9) Edit settings (.env)  ·  telrob config"
-    echo "10) Uninstall  ·  telrob uninstall"
-    echo " 0) Exit"
+    echo -e "  ${BOLD}Setup${NC}"
+    echo -e "   ${GREEN}1)${NC} Install          ${DIM}telrob install${NC}"
+    echo -e "   ${GREEN}2)${NC} Update           ${DIM}telrob update${NC}"
+    echo -e "   ${YELLOW}6)${NC} Reinstall        ${DIM}telrob reinstall${NC}"
     echo
-    read -rp "Choose: " c || exit 0
+    echo -e "  ${BOLD}Service Control${NC}"
+    echo -e "   ${CYAN}3)${NC} Start            ${DIM}telrob start${NC}"
+    echo -e "   ${CYAN}4)${NC} Stop             ${DIM}telrob stop${NC}"
+    echo -e "   ${CYAN}5)${NC} Restart          ${DIM}telrob restart${NC}"
+    echo
+    echo -e "  ${BOLD}Monitor & Settings${NC}"
+    echo -e "   ${CYAN}7)${NC} Status           ${DIM}telrob status${NC}"
+    echo -e "   ${CYAN}8)${NC} Live Logs        ${DIM}telrob logs${NC}"
+    echo -e "   ${CYAN}9)${NC} Edit .env        ${DIM}telrob config${NC}"
+    echo
+    echo -e "  ${BOLD}Danger Zone${NC}"
+    echo -e "  ${RED}10)${NC} Uninstall        ${DIM}telrob uninstall${NC}"
+    echo -e "   ${DIM}0) Exit${NC}"
+    echo
+    read -rp "  Choose [0-10]: " c || exit 0
     case "$c" in
       1)  do_install ;;
       2)  do_update ;;
@@ -498,6 +546,8 @@ menu() {
       0)  exit 0 ;;
       *)  warn "Invalid choice" ;;
     esac
+    echo
+    read -rp "  Press Enter to continue..." _ || exit 0
   done
 }
 

@@ -269,7 +269,26 @@ def _tg_api_edit(
     return False
 
 
-def _tg_api_send(chat_id: int, text: str, reply_markup: Optional[dict] = None) -> Optional[int]:
+def _tg_api_delete(chat_id: int, message_id: int) -> bool:
+    if not BOT_TOKEN or not chat_id or not message_id:
+        return False
+    try:
+        resp = _http.post(
+            f"{TG_API_BASE}/deleteMessage",
+            json={"chat_id": int(chat_id), "message_id": int(message_id)},
+            timeout=10,
+        )
+        return bool(resp.json().get("ok"))
+    except Exception:
+        return False
+
+
+def _tg_api_send(
+    chat_id: int,
+    text: str,
+    reply_markup: Optional[dict] = None,
+    reply_to_message_id: Optional[int] = None,
+) -> Optional[int]:
     if not BOT_TOKEN or not chat_id:
         return None
     payload: Dict[str, Any] = {
@@ -279,6 +298,9 @@ def _tg_api_send(chat_id: int, text: str, reply_markup: Optional[dict] = None) -
     }
     if reply_markup is not None:
         payload["reply_markup"] = json.dumps(reply_markup)
+    if reply_to_message_id:
+        payload["reply_to_message_id"] = int(reply_to_message_id)
+        payload["allow_sending_without_reply"] = True
     try:
         resp = _http.post(f"{TG_API_BASE}/sendMessage", json=payload, timeout=12)
         data = resp.json()
@@ -554,6 +576,8 @@ def _format_upload_text(
     zip_enabled: bool = False,
     timeout_sec: int = PART_UPLOAD_TIMEOUT_SEC,
     eta_sec: float = 0.0,
+    min_total_sec: float = 0.0,
+    max_total_sec: float = 0.0,
 ) -> str:
     lines = [
         "⬆️ <b>در حال آپلود به روبیکا</b>",
@@ -575,7 +599,9 @@ def _format_upload_text(
         f"▫️ زمان: {db.format_duration_fa(elapsed_sec)} از {db.fa_num(timeout_sec)} ثانیه",
     ])
     if eta_sec > 0:
-        lines.append(f"▫️ تخمین کل باقی‌مانده: {db.format_eta_fa(eta_sec)}")
+        lines.append(f"▫️ تخمین باقی‌مانده: {db.format_eta_fa(eta_sec)}")
+    if min_total_sec > 0 and max_total_sec >= min_total_sec:
+        lines.append(f"▫️ بازه‌ی کل (با تلاش مجدد و مکث): {db.format_eta_fa(min_total_sec)} تا {db.format_eta_fa(max_total_sec)}")
     return "\n".join(lines)
 
 
@@ -622,6 +648,8 @@ def _send_one_part_with_timeout(
     zip_enabled: bool = False,
     timeout_sec: int = PART_UPLOAD_TIMEOUT_SEC,
     eta_total_sec: float = 0.0,
+    min_total_sec: float = 0.0,
+    max_total_sec: float = 0.0,
 ) -> float:
     parent_conn, child_conn = multiprocessing.Pipe(duplex=False)
     p = multiprocessing.Process(
@@ -672,6 +700,7 @@ def _send_one_part_with_timeout(
                     part_size, total_size, parts_state, elapsed,
                     original_size=original_size, zip_enabled=zip_enabled,
                     timeout_sec=timeout_sec, eta_sec=rem_eta,
+                    min_total_sec=min_total_sec, max_total_sec=max_total_sec,
                 )
                 _tg_api_edit(chat_id, status_msg_id, text, reply_markup=_inline_cancel_markup(task_id))
                 last_edit_time = time.time()
@@ -830,6 +859,21 @@ def process_task(task: Dict[str, Any]) -> None:
                     f"[Task #{task_id}] Waiting {INTER_PART_DELAY_SEC}s before part {part_idx}/{total_parts}...",
                     flush=True,
                 )
+                if chat_id and status_msg_id:
+                    done_prev, _, _ = db.count_parts_state(parts_state, total_parts)
+                    _tg_api_edit(
+                        chat_id,
+                        status_msg_id,
+                        (
+                            f"✅ <b>پارت {db.fa_num(part_idx - 1)} از {db.fa_num(total_parts)} آپلود شد</b>\n\n"
+                            f"▫️ کد: <code>#{task_id}</code>\n"
+                            f"▫️ فایل: <code>{db.escape_html(display_name)}</code>\n"
+                            f"▫️ وضعیت: {db.format_parts_strip(parts_state, total_parts)}\n\n"
+                            f"⏳ در حال آماده‌سازی پارت {db.fa_num(part_idx)} از {db.fa_num(total_parts)} "
+                            f"(مکث {db.fa_num(int(INTER_PART_DELAY_SEC))} ثانیه‌ای)..."
+                        ),
+                        reply_markup=_inline_cancel_markup(task_id),
+                    )
                 _sleep_cancellable(task_id, INTER_PART_DELAY_SEC)
 
             active_part = part_idx
@@ -857,10 +901,7 @@ def process_task(task: Dict[str, Any]) -> None:
                         zip_password=zip_password,
                     )
                     upload_path = temp_part_zip
-                    cap_head = (
-                        f"پارت {db.fa_num(part_idx)} از {db.fa_num(total_parts)} "
-                        f"| {part_display_name} ({db.format_size(part_size)})"
-                    )
+                    cap_head = f"پارت {db.fa_num(part_idx)} از {db.fa_num(total_parts)}"
                     part_caption = f"{cap_head}\n{base_caption}" if (part_idx == 1 and base_caption) else cap_head
                     print(
                         f"[Task #{task_id}] Built P{part_idx}/{total_parts}: "
@@ -882,6 +923,13 @@ def process_task(task: Dict[str, Any]) -> None:
                 eta_total = db.estimate_upload_seconds(
                     rem_bytes, rem_parts, avg_hist_speed, inter_part_delay_sec=INTER_PART_DELAY_SEC
                 )
+                min_total_sec = (
+                    eta_total
+                    if eta_total > 0
+                    else (rem_parts * 10.0) + (max(rem_parts - 1, 0) * INTER_PART_DELAY_SEC)
+                )
+                max_per_part = (AUTO_PART_RETRIES + 1) * upload_timeout_sec + AUTO_PART_RETRIES * AUTO_RETRY_COOLDOWN_SEC
+                max_total_sec = (rem_parts * max_per_part) + (max(rem_parts - 1, 0) * INTER_PART_DELAY_SEC)
 
                 if chat_id and status_msg_id:
                     _tg_api_edit(
@@ -892,6 +940,7 @@ def process_task(task: Dict[str, Any]) -> None:
                             part_size, file_size, parts_state, 0.0,
                             original_size=original_size, zip_enabled=zip_enabled_flag,
                             timeout_sec=upload_timeout_sec, eta_sec=eta_total,
+                            min_total_sec=min_total_sec, max_total_sec=max_total_sec,
                         ),
                         reply_markup=_inline_cancel_markup(task_id),
                     )
@@ -916,6 +965,8 @@ def process_task(task: Dict[str, Any]) -> None:
                             zip_enabled=zip_enabled_flag,
                             timeout_sec=upload_timeout_sec,
                             eta_total_sec=eta_total,
+                            min_total_sec=min_total_sec,
+                            max_total_sec=max_total_sec,
                         )
                         break
                     except (_WorkerShutdown, _UploadCancelled):
@@ -997,7 +1048,7 @@ def process_task(task: Dict[str, Any]) -> None:
             flush=True,
         )
 
-        if chat_id and status_msg_id:
+        if chat_id:
             parts_line = f"\n▫️ پارت‌ها: {db.fa_num(done_cnt)} از {db.fa_num(total_parts)}" if total_parts > 1 else ""
             size_line = db.format_size_with_compression(file_size, original_size, zip_enabled_flag)
             compressed_note = (
@@ -1015,19 +1066,20 @@ def process_task(task: Dict[str, Any]) -> None:
                 if (safe_mode_flag and zip_password)
                 else ""
             )
-            _tg_api_edit(
+            done_text = (
+                "✅ <b>آپلود به اتمام رسید</b>\n\n"
+                f"▫️ کد: <code>#{task_id}</code>\n"
+                f"▫️ فایل: <code>{db.escape_html(display_name)}</code>\n"
+                f"▫️ حجم: <i>{size_line}</i>{parts_line}\n\n"
+                f"▫️ زمان: {db.format_duration_fa(total_ul_duration)}\n"
+                f"▫️ سرعت میانگین: <i>{db.format_speed(avg_spd)}</i>{password_line}{compressed_note}"
+            )
+            if status_msg_id:
+                _tg_api_delete(chat_id, status_msg_id)
+            _tg_api_send(
                 chat_id,
-                status_msg_id,
-                (
-                    "✅ <b>آپلود کامل شد</b>\n\n"
-                    f"▫️ کد: <code>#{task_id}</code>\n"
-                    f"▫️ فایل: <code>{db.escape_html(display_name)}</code>\n"
-                    f"▫️ حجم: <i>{size_line}</i>{parts_line}\n\n"
-                    f"▫️ زمان: {db.format_duration_fa(total_ul_duration)}\n"
-                    f"▫️ سرعت میانگین: <i>{db.format_speed(avg_spd)}</i>{password_line}{compressed_note}"
-                ),
-                reply_markup=_empty_inline_markup(),
-                important=True,
+                done_text,
+                reply_to_message_id=int(task.get("original_msg_id") or 0) or None,
             )
 
     except _WorkerShutdown:
