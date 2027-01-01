@@ -507,7 +507,7 @@ def get_logout_confirm_kb() -> dict:
     return _make_inline([
         [
             {"text": "🗑 بله، خارج شو", "callback_data": "acct_logout_confirm", "style": "danger"},
-            {"text": "↩️ انصراف", "callback_data": "acct_logout_cancel", "style": "primary"},
+            {"text": "↩️ انصراف", "callback_data": "acct_logout_cancel"},
         ]
     ])
 
@@ -516,7 +516,7 @@ def get_phone_confirm_kb() -> dict:
     return _make_inline([
         [
             {"text": "✅ تأیید", "callback_data": "phone_confirm_yes", "style": "success"},
-            {"text": "✏️ ویرایش", "callback_data": "phone_confirm_edit", "style": "primary"},
+            {"text": "✏️ ویرایش", "callback_data": "phone_confirm_edit"},
         ]
     ])
 
@@ -549,11 +549,13 @@ def get_send_confirm_kb(
     ]
 
     if is_already_zip:
-        rows.append([{"text": "🗜 فایل ZIP است", "callback_data": "zip_already", "style": "primary"}])
+        rows.append([{"text": "🗜 فایل ZIP است", "callback_data": "zip_already"}])
     else:
         z_label = "🗜 فشرده‌سازی ZIP: روشن" if zip_enabled else "🗜 فشرده‌سازی ZIP: خاموش"
-        z_style = "success" if zip_enabled else "primary"
-        rows.append([{"text": z_label, "callback_data": f"toggle_file_zip:{original_msg_id}", "style": z_style}])
+        z_btn: Dict[str, Any] = {"text": z_label, "callback_data": f"toggle_file_zip:{original_msg_id}"}
+        if zip_enabled:
+            z_btn["style"] = "success"
+        rows.append([z_btn])
 
     if file_size > db.AUTO_SPLIT_THRESHOLD_BYTES:
         rows.append([
@@ -565,8 +567,10 @@ def get_send_confirm_kb(
         ])
     else:
         s_label = f"🧩 پارت‌بندی: روشن ({part_mb}MB)" if split_enabled else "🧩 پارت‌بندی: خاموش"
-        s_style = "success" if split_enabled else "primary"
-        rows.append([{"text": s_label, "callback_data": f"toggle_file_split:{original_msg_id}", "style": s_style}])
+        s_btn: Dict[str, Any] = {"text": s_label, "callback_data": f"toggle_file_split:{original_msg_id}"}
+        if split_enabled:
+            s_btn["style"] = "success"
+        rows.append([s_btn])
 
     rows.append([{"text": "🛑 انصراف", "callback_data": f"send_cancel:{original_msg_id}", "style": "danger"}])
     return _make_inline(rows)
@@ -575,7 +579,7 @@ def get_send_confirm_kb(
 def get_replace_confirm_kb(original_msg_id: int) -> dict:
     return _make_inline([
         [{"text": "🗑 حذف قبلی و دریافت جدید", "callback_data": f"replace_yes:{original_msg_id}", "style": "danger"}],
-        [{"text": "↩️ نگه‌داشتن فایل قبلی", "callback_data": f"replace_no:{original_msg_id}", "style": "primary"}],
+        [{"text": "↩️ نگه‌داشتن فایل قبلی", "callback_data": f"replace_no:{original_msg_id}"}],
     ])
 
 
@@ -585,14 +589,18 @@ def get_task_cancel_kb(task_id: int, label: str = "🛑 لغو") -> dict:
 
 def get_admin_settings_kb(s: Dict[str, Any]) -> dict:
     zip_label = "🗜 ZIP پیش‌فرض: روشن" if s["zip_enabled"] else "🗜 ZIP پیش‌فرض: خاموش"
-    zip_style = "success" if s["zip_enabled"] else "danger"
+    zip_btn: Dict[str, Any] = {"text": zip_label, "callback_data": "adm_toggle_zip"}
+    if s["zip_enabled"]:
+        zip_btn["style"] = "success"
 
     split_label = (
         "🧩 پارت‌بندی پیش‌فرض (زیر 99MB): روشن"
         if s["split_enabled"]
         else "🧩 پارت‌بندی پیش‌فرض (زیر 99MB): خاموش"
     )
-    split_style = "success" if s["split_enabled"] else "danger"
+    split_btn: Dict[str, Any] = {"text": split_label, "callback_data": "adm_toggle_split"}
+    if s["split_enabled"]:
+        split_btn["style"] = "success"
 
     pause_label = "▶️ از سرگیری صف آپلود" if s["uploads_paused"] else "⏸ توقف موقت صف آپلود"
     pause_style = "success" if s["uploads_paused"] else "danger"
@@ -608,8 +616,8 @@ def get_admin_settings_kb(s: Dict[str, Any]) -> dict:
         return b
 
     return _make_inline([
-        [{"text": zip_label, "callback_data": "adm_toggle_zip", "style": zip_style}],
-        [{"text": split_label, "callback_data": "adm_toggle_split", "style": split_style}],
+        [zip_btn],
+        [split_btn],
         [_size_btn(20), _size_btn(45), _size_btn(95)],
         [{"text": pause_label, "callback_data": "adm_toggle_pause", "style": pause_style}],
     ])
@@ -844,7 +852,7 @@ def _format_my_file_view(task: Optional[Dict[str, Any]], has_session: Optional[b
         return (
             "📋 <b>فایل من</b>\n\n"
             f"الان فایلی از شما روی سرور نیست.{queue_line}{sess_line}"
-        ), _make_inline([[{"text": "🔄 به‌روزرسانی", "callback_data": "myfiles_refresh", "style": "primary"}]])
+        ), _make_inline([[{"text": "🔄 به‌روزرسانی", "callback_data": "myfiles_refresh"}]])
 
     tid = task["id"]
     nm = task.get("stored_name") or task.get("file_name") or "file"
@@ -871,7 +879,7 @@ def _format_my_file_view(task: Optional[Dict[str, Any]], has_session: Optional[b
 
     if task.get("cancel_requested") and st in ("downloading", "uploading"):
         lines.append("🛑 در حال توقف...")
-        rows = [[{"text": "🔄 به‌روزرسانی", "callback_data": "myfiles_refresh", "style": "primary"}]]
+        rows = [[{"text": "🔄 به‌روزرسانی", "callback_data": "myfiles_refresh"}]]
     elif st == "failed_upload":
         next_part = db.first_unfinished_part(p_state, total_parts) or 1
         retry_label = f"🔁 تلاش مجدد پارت {db.fa_num(next_part)}" if total_parts > 1 else "🔁 تلاش مجدد"
@@ -880,12 +888,12 @@ def _format_my_file_view(task: Optional[Dict[str, Any]], has_session: Optional[b
                 {"text": retry_label, "callback_data": f"retry_task:{tid}", "style": "success"},
                 {"text": "🗑 حذف فایل", "callback_data": f"delete_task:{tid}", "style": "danger"},
             ],
-            [{"text": "🔄 به‌روزرسانی", "callback_data": "myfiles_refresh", "style": "primary"}],
+            [{"text": "🔄 به‌روزرسانی", "callback_data": "myfiles_refresh"}],
         ]
     else:
         rows = [
             [{"text": "🛑 لغو و حذف فایل", "callback_data": f"cancel_task:{tid}", "style": "danger"}],
-            [{"text": "🔄 به‌روزرسانی", "callback_data": "myfiles_refresh", "style": "primary"}],
+            [{"text": "🔄 به‌روزرسانی", "callback_data": "myfiles_refresh"}],
         ]
     return "\n".join(lines), _make_inline(rows)
 
@@ -908,7 +916,7 @@ async def show_admin_users(chat_id: int, page: int = 0, edit_msg_id: Optional[in
 
     if not users:
         text = "👥 <b>کاربران</b>\n\nهنوز کاربری ثبت نشده است."
-        markup = _make_inline([[{"text": "🔄 به‌روزرسانی", "callback_data": "adm_users:0", "style": "primary"}]])
+        markup = _make_inline([[{"text": "🔄 به‌روزرسانی", "callback_data": "adm_users:0"}]])
     else:
         text = (
             f"👥 <b>مدیریت کاربران</b> ({db.fa_num(total)} نفر)\n"
@@ -925,22 +933,18 @@ async def show_admin_users(chat_id: int, page: int = 0, edit_msg_id: Optional[in
             short_name = (name[:14] + "…") if len(name) > 15 else name
             label_main = f"{short_name} ({uid})" if short_name else f"{uid}"
             if is_banned:
-                btn_text = f"🚫 {label_main}{active_badge}"
-                style = "danger"
+                rows.append([{"text": f"🚫 {label_main}{active_badge}", "callback_data": f"adm_user:{uid}:{page}", "style": "danger"}])
             elif has_sess:
-                btn_text = f"🟢 {label_main}{active_badge}"
-                style = "success"
+                rows.append([{"text": f"🟢 {label_main}{active_badge}", "callback_data": f"adm_user:{uid}:{page}", "style": "success"}])
             else:
-                btn_text = f"⚪️ {label_main}{active_badge}"
-                style = "primary"
-            rows.append([{"text": btn_text, "callback_data": f"adm_user:{uid}:{page}", "style": style}])
+                rows.append([{"text": f"⚪️ {label_main}{active_badge}", "callback_data": f"adm_user:{uid}:{page}"}])
 
         nav = []
         if page > 0:
-            nav.append({"text": "◀️ قبلی", "callback_data": f"adm_users:{page - 1}", "style": "primary"})
-        nav.append({"text": "🔄", "callback_data": f"adm_users:{page}", "style": "primary"})
+            nav.append({"text": "◀️ قبلی", "callback_data": f"adm_users:{page - 1}"})
+        nav.append({"text": "🔄", "callback_data": f"adm_users:{page}"})
         if page + 1 < total_pages:
-            nav.append({"text": "بعدی ▶️", "callback_data": f"adm_users:{page + 1}", "style": "primary"})
+            nav.append({"text": "بعدی ▶️", "callback_data": f"adm_users:{page + 1}"})
         rows.append(nav)
         markup = _make_inline(rows)
 
@@ -959,7 +963,7 @@ async def show_admin_user_detail(
     u = db.get_user_detail(target_uid)
     if not u:
         text = "⚠️ کاربر پیدا نشد."
-        markup = _make_inline([[{"text": "🔙 بازگشت به کاربران", "callback_data": f"adm_users:{back_page}", "style": "primary"}]])
+        markup = _make_inline([[{"text": "🔙 بازگشت به کاربران", "callback_data": f"adm_users:{back_page}"}]])
         if edit_msg_id:
             await bot_api_edit(chat_id, edit_msg_id, text, reply_markup=markup)
         else:
@@ -1012,8 +1016,8 @@ async def show_admin_user_detail(
             rows.append([{"text": "🚫 مسدود کردن کاربر", "callback_data": f"adm_ban:{target_uid}:{back_page}", "style": "danger"}])
 
     rows.append([
-        {"text": "🔄 به‌روزرسانی", "callback_data": f"adm_user:{target_uid}:{back_page}", "style": "primary"},
-        {"text": "🔙 کاربران", "callback_data": f"adm_users:{back_page}", "style": "primary"},
+        {"text": "🔄 به‌روزرسانی", "callback_data": f"adm_user:{target_uid}:{back_page}"},
+        {"text": "🔙 کاربران", "callback_data": f"adm_users:{back_page}"},
     ])
 
     text = "\n".join(lines)
@@ -1040,7 +1044,7 @@ async def show_admin_queue(chat_id: int, edit_msg_id: Optional[int] = None) -> N
         text = f"{header}\n\nهیچ فایل فعالی روی سرور نیست."
         markup = _make_inline([
             [
-                {"text": "🔄 به‌روزرسانی", "callback_data": "adm_queue", "style": "primary"},
+                {"text": "🔄 به‌روزرسانی", "callback_data": "adm_queue"},
                 {"text": "🧹 پاک‌سازی فایل‌های اضافی", "callback_data": "adm_cleanup", "style": "danger"},
             ]
         ])
@@ -1054,20 +1058,24 @@ async def show_admin_queue(chat_id: int, edit_msg_id: Optional[int] = None) -> N
             done_c = int(t.get("uploaded_parts") or 0)
             part_txt = f" ({db.fa_num(done_c)}/{db.fa_num(total_parts)})" if total_parts > 1 else ""
             sz = db.format_size(t.get("file_size", 0))
+            btn: Dict[str, Any] = {"callback_data": f"adm_task:{tid}"}
             if st == "uploading":
-                icon, style = "☁️", "success"
+                icon = "☁️"
+                btn["style"] = "success"
             elif st == "queued":
-                icon, style = "📬", "primary"
+                icon = "📬"
             elif st == "downloading":
-                icon, style = "📥", "primary"
+                icon = "📥"
+                btn["style"] = "primary"
             elif st == "failed_upload":
-                icon, style = "⚠️", "danger"
+                icon = "⚠️"
+                btn["style"] = "danger"
             else:
-                icon, style = "⏳", "primary"
-            label = f"{icon} #{tid} | {sz}{part_txt}"
-            rows.append([{"text": label, "callback_data": f"adm_task:{tid}", "style": style}])
+                icon = "⏳"
+            btn["text"] = f"{icon} #{tid} | {sz}{part_txt}"
+            rows.append([btn])
         rows.append([
-            {"text": "🔄 به‌روزرسانی", "callback_data": "adm_queue", "style": "primary"},
+            {"text": "🔄 به‌روزرسانی", "callback_data": "adm_queue"},
             {"text": "🧹 پاک‌سازی اضافی", "callback_data": "adm_cleanup", "style": "danger"},
         ])
         markup = _make_inline(rows)
@@ -1082,7 +1090,7 @@ async def show_admin_task_detail(chat_id: int, task_id: int, edit_msg_id: Option
     t = db.get_task(task_id)
     if not t:
         text = "⚠️ این فایل دیگر در سیستم نیست."
-        markup = _make_inline([[{"text": "🔙 بازگشت به صف", "callback_data": "adm_queue", "style": "primary"}]])
+        markup = _make_inline([[{"text": "🔙 بازگشت به صف", "callback_data": "adm_queue"}]])
         if edit_msg_id:
             await bot_api_edit(chat_id, edit_msg_id, text, reply_markup=markup)
         else:
@@ -1121,8 +1129,8 @@ async def show_admin_task_detail(chat_id: int, task_id: int, edit_msg_id: Option
         rows.append([{"text": "🛑 لغو و حذف فایل", "callback_data": f"cancel_task:{task_id}", "style": "danger"}])
 
     rows.append([
-        {"text": "👤 مشاهده کاربر", "callback_data": f"adm_user:{t['user_id']}:0", "style": "primary"},
-        {"text": "🔙 صف آپلود", "callback_data": "adm_queue", "style": "primary"},
+        {"text": "👤 مشاهده کاربر", "callback_data": f"adm_user:{t['user_id']}:0"},
+        {"text": "🔙 صف آپلود", "callback_data": "adm_queue"},
     ])
     text = "\n".join(lines)
     markup = _make_inline(rows)
@@ -2955,7 +2963,7 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
             reply_markup=_make_inline([
                 [
                     {"text": "🗑 بله، حذف نشست", "callback_data": f"adm_kick_yes:{target_uid}:{back_page}", "style": "danger"},
-                    {"text": "↩️ انصراف", "callback_data": f"adm_user:{target_uid}:{back_page}", "style": "primary"},
+                    {"text": "↩️ انصراف", "callback_data": f"adm_user:{target_uid}:{back_page}"},
                 ]
             ]),
         )
