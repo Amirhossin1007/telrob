@@ -97,6 +97,43 @@ user_dl_workers: Dict[int, asyncio.Task] = {}
 active_dl_cancel_events: Dict[int, asyncio.Event] = {}
 _last_queue_texts: Dict[int, str] = {}
 
+
+class _DownloadFloodGuard:
+    """Shared global cooldown + AIMD pacing across all concurrent downloads."""
+
+    def __init__(self) -> None:
+        self.flood_until: float = 0.0
+        self.delay: float = 0.0
+        self.ok_streak: int = 0
+
+    async def wait_turn(self, cancel_event: asyncio.Event) -> None:
+        while not cancel_event.is_set():
+            now = time.monotonic()
+            remaining = self.flood_until - now
+            if remaining > 0:
+                await asyncio.sleep(min(remaining, 1.0))
+                continue
+            break
+        if self.delay > 0 and not cancel_event.is_set():
+            await asyncio.sleep(self.delay)
+
+    def on_flood(self, wait_seconds: int) -> None:
+        now = time.monotonic()
+        self.flood_until = max(self.flood_until, now + max(wait_seconds, 1) + 0.5)
+        self.delay = min(max(self.delay * 1.5, 0.05), 0.5)
+        self.ok_streak = 0
+
+    def on_success(self) -> None:
+        if self.delay <= 0:
+            return
+        self.ok_streak += 1
+        if self.ok_streak >= 50:
+            self.ok_streak = 0
+            self.delay = 0.0 if self.delay < 0.01 else self.delay * 0.8
+
+
+_dl_flood_guard = _DownloadFloodGuard()
+
 TG_API_BASE = f"https://api.telegram.org/bot{BOT_TOKEN}"
 _http_session: Optional[aiohttp.ClientSession] = None
 
@@ -1275,11 +1312,15 @@ async def fast_download(
             idx = chunk_queue.popleft()
             offset = idx * CHUNK_SIZE
             try:
+                await _dl_flood_guard.wait_turn(cancel_event)
+                if cancel_event.is_set() or failed[0]:
+                    return
                 result = await sender.send(
                     GetFileRequest(location=location, offset=offset, limit=CHUNK_SIZE, cdn_supported=False)
                 )
                 chunk_data = result.bytes
                 await loop.run_in_executor(None, lambda d=chunk_data, o=offset: os.pwrite(fd, d, o))
+                _dl_flood_guard.on_success()
                 bytes_done[0] += len(chunk_data)
                 if on_progress:
                     try:
@@ -1290,10 +1331,14 @@ async def fast_download(
                 raise
             except FloodWaitError as e:
                 wait_s = max(int(getattr(e, "seconds", 1) or 1), 1)
+                _dl_flood_guard.on_flood(wait_s)
                 if wait_s <= 30 and not cancel_event.is_set() and not failed[0]:
-                    print(f"[Download] Chunk {idx} FloodWait ({wait_s}s), waiting and retrying...", flush=True)
+                    print(
+                        f"[Download] Chunk {idx} FloodWait ({wait_s}s); global pause & pacing={_dl_flood_guard.delay:.2f}s",
+                        flush=True,
+                    )
                     chunk_queue.appendleft(idx)
-                    await asyncio.sleep(wait_s + 1)
+                    await asyncio.sleep(wait_s + 0.5)
                     continue
                 failed[0] = True
                 if failed_err[0] is None:
