@@ -30,6 +30,7 @@ from telethon.tl.functions.upload import GetFileRequest
 from telethon.tl.types import (
     DocumentAttributeAudio,
     DocumentAttributeFilename,
+    DocumentAttributeSticker,
     DocumentAttributeVideo,
     InputDocumentFileLocation,
     InputPhotoFileLocation,
@@ -396,26 +397,40 @@ def _remove_file_quiet(file_path: Optional[str]) -> None:
         print(f"[Bot] Failed to delete file {file_path}: {e}", flush=True)
 
 
-def _cleanup_orphan_downloads() -> None:
+def _cleanup_orphan_downloads() -> Tuple[int, int]:
     kept = db.get_all_kept_file_paths()
     removed = 0
+    freed = 0
     for p in DOWNLOAD_DIR.iterdir():
         if p.is_file() and str(p.resolve()) not in kept:
             try:
+                sz = p.stat().st_size
                 p.unlink()
                 removed += 1
+                freed += sz
             except Exception as e:
                 print(f"[Cleanup] Failed to remove orphan {p.name}: {e}", flush=True)
     if PARTS_DIR.exists():
         for p in PARTS_DIR.iterdir():
             if p.is_file():
                 try:
+                    sz = p.stat().st_size
                     p.unlink()
                     removed += 1
+                    freed += sz
                 except Exception:
                     pass
     if removed:
-        print(f"[Cleanup] Removed {removed} orphan file(s).", flush=True)
+        print(f"[Cleanup] Removed {removed} orphan file(s) ({db.format_size(freed)}).", flush=True)
+    return removed, freed
+
+
+def _get_disk_free_line() -> str:
+    try:
+        usage = shutil.disk_usage(DOWNLOAD_DIR)
+        return f"💾 فضای آزاد دیسک: {db.format_size(usage.free)} از {db.format_size(usage.total)}"
+    except Exception:
+        return "💾 فضای آزاد دیسک: نامشخص"
 
 
 # ─── Smart ZIP packaging ─────────────────────────────────────────────────────
@@ -697,6 +712,8 @@ def get_media_info(message: Message) -> Optional[Dict[str, Any]]:
         file_name = None
         media_type = "document"
         for attr in doc.attributes:
+            if isinstance(attr, DocumentAttributeSticker):
+                return None
             if isinstance(attr, DocumentAttributeFilename):
                 file_name = attr.file_name
             if isinstance(attr, DocumentAttributeVideo):
@@ -817,13 +834,16 @@ async def show_account_management(chat_id: int, user_id: int, edit_msg_id: Optio
 
 # ─── My file view (user) ─────────────────────────────────────────────────────
 
-def _format_my_file_view(task: Optional[Dict[str, Any]]):
+def _format_my_file_view(task: Optional[Dict[str, Any]], has_session: Optional[bool] = None):
     if not task:
         c = db.get_queue_counts()
         queue_line = f"\n📬 فایل‌های در صف کل سیستم: {db.fa_num(c['queued'] + c['uploading'])}"
+        sess_line = ""
+        if has_session is False:
+            sess_line = "\n🔐 اکانت روبیکا متصل نیست؛ از «👤 مدیریت اکانت» وارد شوید."
         return (
             "📋 <b>فایل من</b>\n\n"
-            f"الان فایلی از شما روی سرور نیست.{queue_line}"
+            f"الان فایلی از شما روی سرور نیست.{queue_line}{sess_line}"
         ), _make_inline([[{"text": "🔄 به‌روزرسانی", "callback_data": "myfiles_refresh", "style": "primary"}]])
 
     tid = task["id"]
@@ -872,7 +892,7 @@ def _format_my_file_view(task: Optional[Dict[str, Any]]):
 
 async def show_my_files(chat_id: int, user_id: int, edit_msg_id: Optional[int] = None) -> None:
     task = db.get_user_slot_task(user_id)
-    text, markup = _format_my_file_view(task)
+    text, markup = _format_my_file_view(task, has_session=user_has_session(user_id))
     if edit_msg_id:
         await bot_api_edit(chat_id, edit_msg_id, text, reply_markup=markup)
     else:
@@ -1018,7 +1038,12 @@ async def show_admin_queue(chat_id: int, edit_msg_id: Optional[int] = None) -> N
 
     if not tasks:
         text = f"{header}\n\nهیچ فایل فعالی روی سرور نیست."
-        markup = _make_inline([[{"text": "🔄 به‌روزرسانی", "callback_data": "adm_queue", "style": "primary"}]])
+        markup = _make_inline([
+            [
+                {"text": "🔄 به‌روزرسانی", "callback_data": "adm_queue", "style": "primary"},
+                {"text": "🧹 پاک‌سازی فایل‌های اضافی", "callback_data": "adm_cleanup", "style": "danger"},
+            ]
+        ])
     else:
         text = f"{header}\n\nبرای مدیریت هر مورد، روی دکمه‌اش بزنید:"
         rows = []
@@ -1041,7 +1066,10 @@ async def show_admin_queue(chat_id: int, edit_msg_id: Optional[int] = None) -> N
                 icon, style = "⏳", "primary"
             label = f"{icon} #{tid} | {sz}{part_txt}"
             rows.append([{"text": label, "callback_data": f"adm_task:{tid}", "style": style}])
-        rows.append([{"text": "🔄 به‌روزرسانی", "callback_data": "adm_queue", "style": "primary"}])
+        rows.append([
+            {"text": "🔄 به‌روزرسانی", "callback_data": "adm_queue", "style": "primary"},
+            {"text": "🧹 پاک‌سازی اضافی", "callback_data": "adm_cleanup", "style": "danger"},
+        ])
         markup = _make_inline(rows)
 
     if edit_msg_id:
@@ -1113,7 +1141,8 @@ async def show_admin_panel(chat_id: int) -> None:
         f"☁️ آپلود فعال: {db.fa_num(c['uploading'])} | 📬 صف: {db.fa_num(c['queued'])}\n"
         f"📥 دانلود فعال: {db.fa_num(c['downloading'])} | ⚠️ منتظر تلاش مجدد: {db.fa_num(c['failed_upload'])}{pause_line}\n\n"
         f"👥 کاربران: {db.fa_num(s['total_users'])}\n"
-        f"✅ موفق: {db.fa_num(s['done'])} | ❌ ناموفق: {db.fa_num(s['failed'])} | 🛑 لغو: {db.fa_num(s['cancelled'])}"
+        f"✅ موفق: {db.fa_num(s['done'])} | ❌ ناموفق: {db.fa_num(s['failed'])} | 🛑 لغو: {db.fa_num(s['cancelled'])}\n"
+        f"{_get_disk_free_line()}"
     )
     await bot_api_send(chat_id, text, reply_markup=get_admin_panel_keyboard())
 
@@ -1136,7 +1165,8 @@ async def show_admin_stats(chat_id: int) -> None:
         f"🛑 لغو یا حذف‌شده: {db.fa_num(s['cancelled'])}\n"
         f"📈 نرخ موفقیت: {rate}\n"
         f"📏 حجم کل آپلود: {db.format_size(s['total_ul_bytes'])}\n"
-        f"⚡ میانگین سرعت آپلود: {avg_spd}\n\n"
+        f"⚡ میانگین سرعت آپلود: {avg_spd}\n"
+        f"{_get_disk_free_line()}\n\n"
         "📋 <b>وضعیت صف</b>\n"
         f"☁️ در حال آپلود: {db.fa_num(c['uploading'])}\n"
         f"📬 در صف: {db.fa_num(c['queued'])}\n"
@@ -1914,6 +1944,13 @@ async def state_cleanup_task() -> None:
                     except Exception:
                         pass
                 _cleanup_incomplete_session(uid)
+                chat_id = int(st.get("chat_id") or 0)
+                if chat_id:
+                    await bot_api_send(
+                        chat_id,
+                        "⏱ زمان ورود به اکانت روبیکا به پایان رسید. هر وقت خواستید از «👤 مدیریت اکانت» دوباره شروع کنید.",
+                        reply_markup=get_main_keyboard(is_admin_user(uid)),
+                    )
                 print(f"[TTL] Cleaned expired login state for user {uid}.", flush=True)
         except Exception as e:
             print(f"[state_cleanup_task] Exception: {e}", flush=True)
@@ -2252,7 +2289,31 @@ async def unknown_command_handler(event: events.NewMessage.Event):
         if not is_admin_user(user_id) and db.is_user_banned(user_id):
             await bot_api_send(event.chat_id, "🚫 دسترسی شما به این ربات مسدود شده است.")
             return
-        cmd = (event.text or "").strip().split()[0].lower()
+        cmd = (event.text or "").strip().split()[0].lower().split("@", 1)[0]
+        if cmd == "/help":
+            await bot_api_send(
+                event.chat_id,
+                (
+                    "ℹ️ <b>راهنمای استفاده</b>\n\n"
+                    "• از «👤 مدیریت اکانت» اکانت روبیکای خود را متصل کنید.\n"
+                    "• هر فایل، عکس، ویدیو یا صدا را بفرستید تا به پیام‌های ذخیره‌شده‌ی روبیکا منتقل شود.\n"
+                    "• دستورهای سریع: /start ، /account ، /file ، /cancel ، /help"
+                ),
+                reply_markup=get_main_keyboard(is_admin_user(user_id)),
+            )
+            return
+        if cmd == "/account":
+            await _abort_login_if_active(user_id)
+            await show_account_management(event.chat_id, user_id)
+            return
+        if cmd == "/file":
+            await _abort_login_if_active(user_id)
+            await show_my_files(event.chat_id, user_id)
+            return
+        if cmd == "/admin" and is_admin_user(user_id):
+            await _abort_login_if_active(user_id)
+            await show_admin_panel(event.chat_id)
+            return
         if cmd == "/cancel" and user_id in login_state:
             await _abort_login_if_active(user_id)
             await bot_api_send(
@@ -2263,7 +2324,7 @@ async def unknown_command_handler(event: events.NewMessage.Event):
             return
         await bot_api_send(
             event.chat_id,
-            "ℹ️ این دستور شناخته شده نیست. از دکمه‌های منوی پایین استفاده کنید یا مستقیم یک فایل بفرستید.",
+            "ℹ️ این دستور شناخته شده نیست. از دکمه‌های منوی پایین استفاده کنید یا /help را بزنید.",
             reply_markup=get_main_keyboard(is_admin_user(user_id)),
         )
     except Exception as e:
@@ -2560,9 +2621,18 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
 
     # ─── Account ───
     if data == "acct_add":
+        if user_has_session(user_id):
+            await _ans("اکانت شما هم‌اکنون متصل است.", alert=True)
+            await show_account_management(event.chat_id, user_id, edit_msg_id=message.id)
+            return
         await _ans()
         await _abort_login_if_active(user_id)
-        login_state[user_id] = {"state": "phone", "from_contact": False, "created_at": time.time()}
+        login_state[user_id] = {
+            "state": "phone",
+            "from_contact": False,
+            "chat_id": event.chat_id,
+            "created_at": time.time(),
+        }
         await bot_api_edit(
             event.chat_id, message.id,
             "📱 <b>افزودن اکانت روبیکا</b>\n\nشماره‌ی موبایل خود را بنویسید یا از دکمه‌ی پایین صفحه بفرستید.",
@@ -2633,7 +2703,12 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
 
     if data == "phone_confirm_edit":
         await _ans()
-        login_state[user_id] = {"state": "phone", "from_contact": False, "created_at": time.time()}
+        login_state[user_id] = {
+            "state": "phone",
+            "from_contact": False,
+            "chat_id": event.chat_id,
+            "created_at": time.time(),
+        }
         await bot_api_edit(event.chat_id, message.id, "✏️ شماره را دوباره وارد کنید.", reply_markup=_empty_inline())
         return
 
@@ -2935,6 +3010,24 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
             await _ans("امکان مسدود کردن ادمین وجود ندارد.", alert=True)
             return
         db.set_user_banned(target_uid, is_ban_action)
+        if is_ban_action:
+            affected = db.cancel_user_tasks_on_logout(target_uid)
+            for t in affected:
+                tid = int(t["id"])
+                _last_queue_texts.pop(tid, None)
+                ev = active_dl_cancel_events.get(tid)
+                if ev:
+                    ev.set()
+                if t.get("prev_status") != "uploading":
+                    _remove_file_quiet(t.get("file_path"))
+                t_chat = int(t.get("chat_id") or 0)
+                t_msg = int(t.get("status_msg_id") or 0)
+                if t_chat and t_msg:
+                    await bot_api_edit(
+                        t_chat, t_msg,
+                        f"🚫 <b>دسترسی شما مسدود شد و فایل پاک شد</b>\n\n🔢 کد: <code>#{tid}</code>",
+                        reply_markup=_empty_inline(),
+                    )
         await _ans("کاربر مسدود شد" if is_ban_action else "مسدودیت برداشته شد")
         await show_admin_user_detail(event.chat_id, target_uid, back_page=back_page, edit_msg_id=message.id)
         return
@@ -2945,6 +3038,18 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
             await _ans("دسترسی ندارید.", alert=True)
             return
         await _ans("به‌روز شد")
+        await show_admin_queue(event.chat_id, edit_msg_id=message.id)
+        return
+
+    if data == "adm_cleanup":
+        if not is_admin:
+            await _ans("دسترسی ندارید.", alert=True)
+            return
+        removed, freed = _cleanup_orphan_downloads()
+        if removed:
+            await _ans(f"{db.fa_num(removed)} فایل اضافی ({db.format_size(freed)}) پاک شد.", alert=True)
+        else:
+            await _ans("فایل اضافی برای پاک‌سازی وجود ندارد.", alert=True)
         await show_admin_queue(event.chat_id, edit_msg_id=message.id)
         return
 
