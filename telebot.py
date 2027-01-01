@@ -39,6 +39,7 @@ from telethon.tl.types import (
     InputPhotoFileLocation,
     MessageMediaDocument,
     MessageMediaPhoto,
+    MessageMediaWebPage,
 )
 
 import queue_db as db
@@ -3089,7 +3090,7 @@ async def contact_handler(event: events.NewMessage.Event):
         await send_error_report("contact_handler", f"user={user_id}", str(e))
 
 
-@client.on(events.NewMessage(func=lambda e: e.is_private and bool(e.media) and not bool(e.contact)))
+@client.on(events.NewMessage(func=lambda e: e.is_private and bool(e.media) and not bool(e.contact) and not isinstance(e.media, MessageMediaWebPage)))
 async def media_handler(event: events.NewMessage.Event):
     if event.out:
         return
@@ -3291,7 +3292,7 @@ async def media_handler(event: events.NewMessage.Event):
         await send_error_report("receive_media", f"user={user_id}", str(e))
 
 
-@client.on(events.NewMessage(func=lambda e: e.is_private and not e.media and not (e.text or "").startswith("/")))
+@client.on(events.NewMessage(func=lambda e: e.is_private and (not e.media or isinstance(e.media, MessageMediaWebPage)) and not (e.text or "").startswith("/")))
 async def text_handler(event: events.NewMessage.Event):
     if event.out:
         return
