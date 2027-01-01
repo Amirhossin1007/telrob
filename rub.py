@@ -1010,7 +1010,6 @@ def process_task(task: Dict[str, Any]) -> None:
                             flush=True,
                         )
                         if chat_id and status_msg_id:
-                            pos, total_q = db.get_queue_position(task_id)
                             _tg_api_edit(
                                 chat_id,
                                 status_msg_id,
@@ -1018,8 +1017,7 @@ def process_task(task: Dict[str, Any]) -> None:
                                     f"📬 <b>در صف آپلود (نوبت بعدی)</b>\n\n"
                                     f"▫️ کد: <code>#{task_id}</code>\n"
                                     f"▫️ فایل: <code>{db.escape_html(display_name)}</code>\n"
-                                    f"▫️ وضعیت: {db.format_parts_strip(parts_state, total_parts)}\n"
-                                    f"▫️ جایگاه: {db.fa_num(pos)} از {db.fa_num(total_q)}"
+                                    f"▫️ وضعیت: {db.format_parts_strip(parts_state, total_parts)}"
                                 ),
                                 reply_markup=_inline_cancel_markup(task_id),
                             )

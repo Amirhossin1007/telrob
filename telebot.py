@@ -3417,7 +3417,7 @@ async def media_handler(event: events.NewMessage.Event):
                         event.chat_id,
                         (
                             "⚠️ <b>سهمیه‌ی روزانه شما کافی نیست</b>\n\n"
-                            f"▫️ سهمیه روزانه: <i>{daily_quota_mb}MB</i>\n"
+                            f"▫️ سهمیه روزانه: {daily_quota_mb}MB\n"
                             f"▫️ مصرف ۲۴ ساعت اخیر: {db.format_size(used)}\n"
                             f"▫️ باقی‌مانده: {db.format_size(rem_bytes)}"
                         ),
@@ -4351,6 +4351,13 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
             )
             return
         file_info = pending_files.pop(pk, None)
+        if not is_admin:
+            missing_ch = await check_force_join_missing(user_id)
+            if missing_ch:
+                pending_files[pk] = file_info
+                await _ans("ابتدا در کانال‌های معرفی‌شده عضو شوید.", alert=True)
+                await send_force_join_prompt(event.chat_id, missing_ch)
+                return
         await _ans("ثبت شد")
         await _start_or_prompt_replace(
             user_id=user_id, chat_id=event.chat_id,
@@ -4390,6 +4397,13 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
             )
             return
         file_info = pending_files.pop(pk, None)
+        if not is_admin:
+            missing_ch = await check_force_join_missing(user_id)
+            if missing_ch:
+                pending_files[pk] = file_info
+                await _ans("ابتدا در کانال‌های معرفی‌شده عضو شوید.", alert=True)
+                await send_force_join_prompt(event.chat_id, missing_ch)
+                return
         await _ans("فایل قبلی پاک می‌شود")
         await _start_or_prompt_replace(
             user_id=user_id, chat_id=event.chat_id,
