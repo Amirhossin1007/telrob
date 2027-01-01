@@ -1688,6 +1688,7 @@ async def show_admin_user_detail(
     is_banned = bool(u.get("is_banned"))
     is_vip = bool(u.get("is_vip"))
     tg_name = db.escape_html((u.get("tg_name") or "").strip())
+    tg_username = db.escape_html((u.get("tg_username") or "").strip().lstrip("@"))
     sess_line = "متصل" if has_sess else "قطع"
     if is_banned:
         access_line = "🚫 مسدود"
@@ -1703,6 +1704,8 @@ async def show_admin_user_detail(
     ]
     if tg_name:
         lines.append(f"▫️ نام: {tg_name}")
+    if tg_username:
+        lines.append(f"▫️ نام کاربری: @{tg_username}")
 
     lines.extend([
         f"▫️ نشست روبیکا: {sess_line}",
