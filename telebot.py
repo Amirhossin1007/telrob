@@ -352,6 +352,10 @@ async def bot_api_is_member(chat_id_or_username: str, user_id: int) -> Optional[
         ) as resp:
             data = await resp.json()
             if not data.get("ok"):
+                desc = str(data.get("description") or "").lower()
+                if any(k in desc for k in ("member not found", "user not found", "participant_id_invalid", "user_not_participant")):
+                    return False
+                print(f"[force_join] getChatMember({chat_id_or_username}, {user_id}) failed: {data.get('description')}", flush=True)
                 return None
             status = str(data.get("result", {}).get("status") or "")
             if status in ("creator", "administrator", "member"):
