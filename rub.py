@@ -467,6 +467,8 @@ def _format_upload_text(
     total_size: int,
     parts_state: Dict[str, str],
     elapsed_sec: float,
+    original_size: int = 0,
+    zip_enabled: bool = False,
 ) -> str:
     lines = [
         "☁️ <b>در حال آپلود به روبیکا</b>",
@@ -481,7 +483,7 @@ def _format_upload_text(
         )
         lines.append(f"📊 وضعیت: {db.format_parts_strip(parts_state, total_parts, active_part=part_index)}")
     else:
-        lines.append(f"📏 حجم: {db.format_size(total_size)}")
+        lines.append(f"📏 حجم: {db.format_size_with_compression(total_size, original_size, zip_enabled)}")
     lines.append(
         f"⏱ زمان: {db.format_duration_fa(elapsed_sec)} از {db.fa_num(PART_UPLOAD_TIMEOUT_SEC)} ثانیه"
     )
@@ -527,6 +529,8 @@ def _send_one_part_with_timeout(
     part_size: int,
     total_size: int,
     parts_state: Dict[str, str],
+    original_size: int = 0,
+    zip_enabled: bool = False,
 ) -> float:
     parent_conn, child_conn = multiprocessing.Pipe(duplex=False)
     p = multiprocessing.Process(
@@ -574,6 +578,7 @@ def _send_one_part_with_timeout(
                 text = _format_upload_text(
                     task_id, display_name, part_index, total_parts,
                     part_size, total_size, parts_state, elapsed,
+                    original_size=original_size, zip_enabled=zip_enabled,
                 )
                 _tg_api_edit(chat_id, status_msg_id, text, reply_markup=_inline_cancel_markup(task_id))
                 last_edit_time = time.time()
@@ -607,6 +612,8 @@ def process_task(task: Dict[str, Any]) -> None:
 
     slice_bytes = int(task.get("split_part_bytes") or 0)
     db_total_parts = max(int(task.get("total_parts") or 1), 1)
+    original_size = int(task.get("original_size") or 0)
+    zip_enabled_flag = bool(task.get("zip_enabled"))
     split_enabled_flag = bool(task.get("split_enabled"))
     split_part_mb_cfg = int(task.get("split_part_mb") or db.DEFAULT_SPLIT_PART_MB)
     total_ul_duration = float(task.get("ul_duration") or 0.0)
@@ -766,6 +773,7 @@ def process_task(task: Dict[str, Any]) -> None:
                         _format_upload_text(
                             task_id, part_display_name, part_idx, total_parts,
                             part_size, file_size, parts_state, 0.0,
+                            original_size=original_size, zip_enabled=zip_enabled_flag,
                         ),
                         reply_markup=_inline_cancel_markup(task_id),
                     )
@@ -783,6 +791,8 @@ def process_task(task: Dict[str, Any]) -> None:
                     part_size=part_size,
                     total_size=file_size,
                     parts_state=parts_state,
+                    original_size=original_size,
+                    zip_enabled=zip_enabled_flag,
                 )
 
                 total_ul_duration += part_seconds
@@ -835,6 +845,17 @@ def process_task(task: Dict[str, Any]) -> None:
 
         if chat_id and status_msg_id:
             parts_line = f"\n🧩 پارت‌ها: {db.fa_num(done_cnt)} از {db.fa_num(total_parts)}" if total_parts > 1 else ""
+            size_line = db.format_size_with_compression(file_size, original_size, zip_enabled_flag)
+            compressed_note = (
+                "\n💡 پس از فشرده‌سازی حجم زیر 99MB شد و یک‌جا ارسال گردید."
+                if (
+                    total_parts == 1
+                    and zip_enabled_flag
+                    and original_size > db.AUTO_SPLIT_THRESHOLD_BYTES
+                    and file_size < original_size
+                )
+                else ""
+            )
             _tg_api_edit(
                 chat_id,
                 status_msg_id,
@@ -842,9 +863,9 @@ def process_task(task: Dict[str, Any]) -> None:
                     "✅ <b>آپلود کامل شد</b>\n\n"
                     f"🔢 کد: <code>#{task_id}</code>\n"
                     f"📄 فایل: <code>{db.escape_html(display_name)}</code>\n"
-                    f"📏 حجم: {db.format_size(file_size)}{parts_line}\n"
+                    f"📏 حجم: {size_line}{parts_line}\n"
                     f"⏱ زمان آپلود: {db.format_duration_fa(total_ul_duration)}\n"
-                    f"⚡ سرعت میانگین: {db.format_speed(avg_spd)}"
+                    f"⚡ سرعت میانگین: {db.format_speed(avg_spd)}{compressed_note}"
                 ),
                 reply_markup=_empty_inline_markup(),
                 important=True,

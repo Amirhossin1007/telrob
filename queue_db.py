@@ -94,6 +94,18 @@ def format_speed(speed_bps: float) -> str:
     return f"{speed_bps / 1000 ** 3:.2f}GB/s"
 
 
+def format_size_with_compression(
+    file_size: int,
+    original_size: int = 0,
+    zip_enabled: bool = False,
+) -> str:
+    final_sz = max(int(file_size or 0), 0)
+    orig_sz = max(int(original_size or 0), 0)
+    if zip_enabled and orig_sz > 0 and final_sz > 0 and orig_sz > final_sz:
+        return f"{format_size(orig_sz)} ← {format_size(final_sz)} (فشرده‌شده)"
+    return format_size(final_sz)
+
+
 def format_duration_fa(seconds: float) -> str:
     """Persian duration text with Persian digits (e.g. '۱ دقیقه و ۲۵ ثانیه')."""
     sec = max(int(round(seconds or 0)), 0)
@@ -316,6 +328,7 @@ def init_db() -> None:
                 file_path        TEXT,
                 caption          TEXT NOT NULL DEFAULT '',
                 file_type        TEXT NOT NULL DEFAULT 'document',
+                original_size    INTEGER NOT NULL DEFAULT 0,
                 file_size        INTEGER NOT NULL DEFAULT 0,
                 rubika_target    TEXT NOT NULL DEFAULT 'me',
                 target_display   TEXT NOT NULL DEFAULT 'Saved Messages',
@@ -362,6 +375,7 @@ def init_db() -> None:
         _ensure_column(conn, "tasks", "parts_state_json", "TEXT NOT NULL DEFAULT '{}'")
         _ensure_column(conn, "tasks", "delete_requested", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "tasks", "error_code", "TEXT")
+        _ensure_column(conn, "tasks", "original_size", "INTEGER NOT NULL DEFAULT 0")
 
         conn.execute("""
             CREATE INDEX IF NOT EXISTS idx_tasks_status_queued
@@ -626,13 +640,13 @@ def create_or_replace_task(
             """
             INSERT INTO tasks(
                 user_id, chat_id, original_msg_id, status_msg_id,
-                file_name, caption, file_size,
+                file_name, caption, original_size, file_size,
                 rubika_target, target_display, user_session,
                 zip_enabled, split_enabled, split_part_mb,
                 split_part_bytes, total_parts, uploaded_parts, current_part, failed_part,
                 parts_state_json, status, created_at
             )
-            VALUES(?, ?, ?, ?, ?, ?, ?, 'me', 'Saved Messages', ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, 'waiting_download', ?)
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'me', 'Saved Messages', ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, 'waiting_download', ?)
             """,
             (
                 int(user_id),
@@ -641,6 +655,7 @@ def create_or_replace_task(
                 int(status_msg_id) if status_msg_id else None,
                 clean_name,
                 caption or "",
+                int(file_size or 0),
                 int(file_size or 0),
                 user_session or "",
                 1 if zip_enabled else 0,

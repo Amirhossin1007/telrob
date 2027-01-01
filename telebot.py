@@ -1307,6 +1307,8 @@ def _format_queued_text(
     total_parts: int,
     parts_state: Dict[str, str],
     uploads_paused: Optional[bool] = None,
+    original_size: int = 0,
+    zip_enabled: bool = False,
 ) -> str:
     pos_line = f"{db.fa_num(pos)} از {db.fa_num(total)}" if total > 1 else "نوبت بعدی"
     lines = [
@@ -1314,7 +1316,7 @@ def _format_queued_text(
         "",
         f"🔢 کد: <code>#{task_id}</code>",
         f"📄 فایل: <code>{db.escape_html(display_name)}</code>",
-        f"📏 حجم: {db.format_size(file_size)}",
+        f"📏 حجم: {db.format_size_with_compression(file_size, original_size, zip_enabled)}",
     ]
     if total_parts > 1 and slice_bytes > 0:
         sizes: List[int] = []
@@ -1327,6 +1329,12 @@ def _format_queued_text(
         done_cnt, _, _ = db.count_parts_state(parts_state, total_parts)
         if done_cnt > 0:
             lines.append(f"📊 وضعیت: {db.format_parts_strip(parts_state, total_parts)}")
+    elif (
+        zip_enabled
+        and original_size > db.AUTO_SPLIT_THRESHOLD_BYTES
+        and file_size < original_size
+    ):
+        lines.append("💡 پس از فشرده‌سازی حجم زیر 99MB شد و یک‌جا ارسال می‌شود.")
     paused = db.are_uploads_paused() if uploads_paused is None else uploads_paused
     if paused:
         lines.append("⏸ صف آپلود موقتاً توسط ادمین متوقف است.")
@@ -1665,6 +1673,7 @@ async def _run_single_download(task: Dict[str, Any]) -> None:
             q_text = _format_queued_text(
                 task_id, prepared_name, pos, total_q,
                 final_size, slice_bytes, total_parts, p_state,
+                original_size=file_size, zip_enabled=should_zip,
             )
             _last_queue_texts[task_id] = q_text
             if status_msg_id:
@@ -1850,6 +1859,8 @@ async def queue_position_monitor() -> None:
                     int(t.get("split_part_bytes") or 0),
                     total_parts, p_state,
                     uploads_paused=uploads_paused,
+                    original_size=int(t.get("original_size") or 0),
+                    zip_enabled=bool(t.get("zip_enabled")),
                 )
                 if _last_queue_texts.get(tid) != text:
                     ok = await bot_api_edit(
@@ -2935,6 +2946,8 @@ async def callback_handler(event: events.CallbackQuery.Event):
             int(updated.get("file_size") or 0),
             int(updated.get("split_part_bytes") or 0),
             total_parts, p_state,
+            original_size=int(updated.get("original_size") or 0),
+            zip_enabled=bool(updated.get("zip_enabled")),
         )
         t_chat_id = int(updated.get("chat_id") or 0)
         t_msg_id = int(updated.get("status_msg_id") or 0)
