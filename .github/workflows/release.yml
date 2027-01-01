@@ -2,8 +2,6 @@ name: Release
 
 on:
   push:
-    branches:
-      - main
     tags:
       - "v*"
   release:
@@ -16,13 +14,13 @@ permissions:
 
 jobs:
   build-and-release:
+    if: github.event_name != 'release' || github.event.release.prerelease == false
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event_name == 'release' && github.event.release.tag_name || github.sha }}
-          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -34,26 +32,14 @@ jobs:
           python -m py_compile bot.py worker.py database.py
           bash -n install.sh
 
-      - name: Determine release tag and mode
+      - name: Determine release tag
         id: meta
         run: |
           if [[ "${{ github.event_name }}" == "release" ]]; then
             echo "tag=${{ github.event.release.tag_name }}" >> "$GITHUB_OUTPUT"
-            echo "prerelease=${{ github.event.release.prerelease }}" >> "$GITHUB_OUTPUT"
-            echo "make_latest=false" >> "$GITHUB_OUTPUT"
             echo "upload_only=true" >> "$GITHUB_OUTPUT"
-          elif [[ "${{ github.ref_type }}" == "tag" ]]; then
-            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
-            echo "prerelease=false" >> "$GITHUB_OUTPUT"
-            echo "make_latest=true" >> "$GITHUB_OUTPUT"
-            echo "upload_only=false" >> "$GITHUB_OUTPUT"
           else
-            SHORT_SHA="$(git rev-parse --short HEAD)"
-            STAMP="$(date -u +%Y%m%d)"
-            TAG="pre-${STAMP}-${SHORT_SHA}"
-            echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-            echo "prerelease=true" >> "$GITHUB_OUTPUT"
-            echo "make_latest=false" >> "$GITHUB_OUTPUT"
+            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
             echo "upload_only=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -76,32 +62,14 @@ jobs:
         run: |
           gh release upload "$TAG" dist/* --clobber
 
-      - name: Create or update GitHub Release
+      - name: Create or update official GitHub Release
         if: steps.meta.outputs.upload_only == 'false'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tag }}
-          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
-          MAKE_LATEST: ${{ steps.meta.outputs.make_latest }}
         run: |
-          if ! git rev-parse "$TAG" >/dev/null 2>&1; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git tag "$TAG"
-            git push origin "$TAG"
-          fi
-
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
           else
-            FLAGS=(--generate-notes)
-            if [[ "$PRERELEASE" == "true" ]]; then
-              FLAGS+=(--prerelease --title "Pre-release ${TAG}")
-            else
-              FLAGS+=(--title "tg2rb ${TAG}")
-            fi
-            if [[ "$MAKE_LATEST" == "true" ]]; then
-              FLAGS+=(--latest)
-            fi
-            gh release create "$TAG" dist/* "${FLAGS[@]}"
+            gh release create "$TAG" dist/* --generate-notes --latest --title "tg2rb ${TAG}"
           fi

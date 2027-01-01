@@ -97,9 +97,9 @@ tg2rb
 
 | Branch / Trigger | Behavior |
 |---|---|
-| `dev` | Active development commits — **no release** is created |
-| `main` | Automatically creates a GitHub **pre-release** (`pre-YYYYMMDD-<sha>`) ready to promote |
-| `v*` tag / manual publish | Publishes an **official release** with `tg2rb-<tag>.tar.gz`, `install.sh`, and `SHA256SUMS.txt` |
+| `dev` | Active development commits — no release is created |
+| `main` | Stable main branch — no automatic pre-release |
+| `v*` tag / official publish | Publishes an **official release** with `tg2rb-<tag>.tar.gz`, `install.sh`, and `SHA256SUMS.txt` |
 
 ## CLI Commands
 
@@ -134,7 +134,7 @@ tg2rb
 | `database.py` | Shared SQLite (`WAL`) layer for queue, settings, admins, force-join, quotas, and stats |
 | `install.sh` | Installer, updater, and interactive `tg2rb` service manager |
 | `requirements.txt` | Pinned Python dependencies (`telethon`, `cryptg`, `uvloop`, `pyzipper`, `rubpy==7.3.5`, etc.) |
-| `.github/workflows/release.yml` | GitHub Actions workflow for `main` pre-releases and official releases |
+| `.github/workflows/release.yml` | GitHub Actions workflow for official releases |
 | `README.md` | English documentation (default) |
 | `README-fa.md` | Persian documentation |
 

@@ -134,14 +134,25 @@ fetch_latest_release_tag() {
 }
 
 current_version_label() {
-  local ch ver
-  ch="$(get_saved_channel)"
+  local ch ver branch
   if [[ -d "$APP_DIR/.git" ]]; then
-    ver="$(git -c safe.directory="$APP_DIR" -C "$APP_DIR" describe --tags --exact-match 2>/dev/null || git -c safe.directory="$APP_DIR" -C "$APP_DIR" rev-parse --short HEAD 2>/dev/null || echo "unknown")"
-  else
-    ver="unknown"
+    local g=(git -c safe.directory="$APP_DIR" -C "$APP_DIR")
+    ver="$("${g[@]}" describe --tags --exact-match 2>/dev/null || true)"
+    if [[ -n "$ver" ]]; then
+      echo "stable (${ver})"
+      return
+    fi
+    branch="$("${g[@]}" symbolic-ref -q --short HEAD 2>/dev/null || true)"
+    ver="$("${g[@]}" rev-parse --short HEAD 2>/dev/null || echo "unknown")"
+    if [[ -n "$branch" ]]; then
+      echo "${branch} (${ver})"
+      return
+    fi
+    ch="$(get_saved_channel)"
+    echo "${ch} (${ver})"
+    return
   fi
-  echo "${ch} (${ver})"
+  echo "unknown"
 }
 
 checkout_channel_version() {
@@ -197,6 +208,7 @@ SCEOF
 }
 
 ensure_repo() {
+  REPO_JUST_SYNCED=0
   if [[ -d "$APP_DIR/.git" ]]; then
     configure_sparse_checkout
     return 0
@@ -215,6 +227,7 @@ ensure_repo() {
     git -C "$APP_DIR" remote remove origin 2>/dev/null
     git -C "$APP_DIR" remote add origin "$REPO_URL"
     checkout_channel_version "$ch" || return 1
+    REPO_JUST_SYNCED=1
     configure_sparse_checkout
     ok "Code updated to the GitHub version (settings, database and sessions untouched)"
     return 0
@@ -226,6 +239,7 @@ ensure_repo() {
   if git clone -q "$REPO_URL" "$APP_DIR"; then
     configure_sparse_checkout
     checkout_channel_version "$ch" || return 1
+    REPO_JUST_SYNCED=1
     ok "Project cloned to $APP_DIR"
   else
     err "Clone failed. Check your internet connection or the repository URL."
@@ -422,7 +436,9 @@ do_install() {
     TARGET_CHANNEL="$(get_saved_channel)"
   fi
   ensure_repo || return 1
-  checkout_channel_version "$TARGET_CHANNEL" || return 1
+  if [[ "${REPO_JUST_SYNCED:-0}" -ne 1 ]]; then
+    checkout_channel_version "$TARGET_CHANNEL" || return 1
+  fi
   check_app_files || return 1
   install_packages || return 1
   setup_venv || return 1
