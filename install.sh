@@ -399,6 +399,13 @@ ENVEOF
 fix_permissions() {
   chown -R "$APP_USER":"$APP_USER" "$APP_DIR"
   [[ -f "$ENV_FILE" ]] && chmod 600 "$ENV_FILE"
+  [[ -f "$APP_DIR/bot_session.txt" ]] && chmod 600 "$APP_DIR/bot_session.txt"
+  chmod 600 "$APP_DIR"/queue.db "$APP_DIR"/queue.db-wal "$APP_DIR"/queue.db-shm 2>/dev/null || true
+  if [[ -d "$APP_DIR/sessions" ]]; then
+    chmod 700 "$APP_DIR/sessions"
+    chmod 600 "$APP_DIR/sessions"/* 2>/dev/null || true
+  fi
+  [[ -d "$APP_DIR/downloads" ]] && chmod 700 "$APP_DIR/downloads"
 }
 
 write_unit() {
@@ -603,7 +610,7 @@ do_uninstall() {
   if [[ "$b" =~ ^[Yy]$ ]]; then
     read -rp "Type DELETE to confirm the full removal: " c
     if [[ "$c" == "DELETE" && -n "$APP_DIR" && "$APP_DIR" != "/" ]]; then
-      nohup bash -c "sleep 2; rm -rf -- '$APP_DIR'" >/dev/null 2>&1 &
+      nohup bash -c 'sleep 2; rm -rf -- "$1"' _ "$APP_DIR" >/dev/null 2>&1 &
       ok "The project folder will be removed after this exits."
       exit 0
     fi
