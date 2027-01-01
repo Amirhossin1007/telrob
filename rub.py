@@ -510,20 +510,22 @@ def _format_upload_text(
     lines = [
         "☁️ <b>در حال آپلود به روبیکا</b>",
         "",
-        f"🔢 کد: <code>#{task_id}</code>",
-        f"📄 فایل: <code>{db.escape_html(display_name)}</code>",
+        f"▫️ کد: <code>#{task_id}</code>",
+        f"▫️ فایل: <code>{db.escape_html(display_name)}</code>",
     ]
     if total_parts > 1:
-        lines.append(
-            f"🧩 پارت {db.fa_num(part_index)} از {db.fa_num(total_parts)} "
-            f"(P{part_index} | {db.format_size(part_size)} از کل {db.format_size(total_size)})"
-        )
-        lines.append(f"📊 وضعیت: {db.format_parts_strip(parts_state, total_parts, active_part=part_index)}")
+        lines.extend([
+            "",
+            f"▫️ پارت {db.fa_num(part_index)} از {db.fa_num(total_parts)} "
+            f"(<i>{db.format_size(part_size)}</i> از <i>{db.format_size(total_size)}</i>)",
+            f"▫️ وضعیت: {db.format_parts_strip(parts_state, total_parts, active_part=part_index)}",
+        ])
     else:
-        lines.append(f"📏 حجم: {db.format_size_with_compression(total_size, original_size, zip_enabled)}")
-    lines.append(
-        f"⏱ زمان: {db.format_duration_fa(elapsed_sec)} از {db.fa_num(PART_UPLOAD_TIMEOUT_SEC)} ثانیه"
-    )
+        lines.append(f"▫️ حجم: <i>{db.format_size_with_compression(total_size, original_size, zip_enabled)}</i>")
+    lines.extend([
+        "",
+        f"▫️ زمان: {db.format_duration_fa(elapsed_sec)} از {db.fa_num(PART_UPLOAD_TIMEOUT_SEC)} ثانیه",
+    ])
     return "\n".join(lines)
 
 
@@ -881,10 +883,10 @@ def process_task(task: Dict[str, Any]) -> None:
         )
 
         if chat_id and status_msg_id:
-            parts_line = f"\n🧩 پارت‌ها: {db.fa_num(done_cnt)} از {db.fa_num(total_parts)}" if total_parts > 1 else ""
+            parts_line = f"\n▫️ پارت‌ها: {db.fa_num(done_cnt)} از {db.fa_num(total_parts)}" if total_parts > 1 else ""
             size_line = db.format_size_with_compression(file_size, original_size, zip_enabled_flag)
             compressed_note = (
-                "\n💡 پس از فشرده‌سازی حجم زیر 99MB شد و یک‌جا ارسال گردید."
+                "\n\nپس از فشرده‌سازی زیر 99MB شد و یک‌جا ارسال گردید."
                 if (
                     total_parts == 1
                     and zip_enabled_flag
@@ -898,11 +900,11 @@ def process_task(task: Dict[str, Any]) -> None:
                 status_msg_id,
                 (
                     "✅ <b>آپلود کامل شد</b>\n\n"
-                    f"🔢 کد: <code>#{task_id}</code>\n"
-                    f"📄 فایل: <code>{db.escape_html(display_name)}</code>\n"
-                    f"📏 حجم: {size_line}{parts_line}\n"
-                    f"⏱ زمان آپلود: {db.format_duration_fa(total_ul_duration)}\n"
-                    f"⚡ سرعت میانگین: {db.format_speed(avg_spd)}{compressed_note}"
+                    f"▫️ کد: <code>#{task_id}</code>\n"
+                    f"▫️ فایل: <code>{db.escape_html(display_name)}</code>\n"
+                    f"▫️ حجم: <i>{size_line}</i>{parts_line}\n\n"
+                    f"▫️ زمان: {db.format_duration_fa(total_ul_duration)}\n"
+                    f"▫️ سرعت میانگین: <i>{db.format_speed(avg_spd)}</i>{compressed_note}"
                 ),
                 reply_markup=_empty_inline_markup(),
                 important=True,

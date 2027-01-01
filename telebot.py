@@ -663,31 +663,31 @@ def _build_send_confirm_text(file_info: Dict[str, Any]) -> str:
     _, total_parts, part_sizes = db.compute_split_plan(file_size, split_on, part_mb)
 
     lines = [
-        "📦 <b>آماده‌سازی ارسال فایل</b>",
+        "<b>آماده‌سازی ارسال فایل</b>",
         "",
-        f"📄 نام: <code>{db.escape_html(file_name)}</code>",
-        f"📏 حجم: {db.format_size(file_size)}",
-        "📍 مقصد: پیام‌های ذخیره‌شده روبیکا (سیو مسیج)",
+        f"▫️ نام: <code>{db.escape_html(file_name)}</code>",
+        f"▫️ حجم: <i>{db.format_size(file_size)}</i>",
+        "▫️ مقصد: سیو مسیج روبیکا",
         "",
-        f"🗜 فشرده‌سازی: {compress_line}",
+        f"▫️ فشرده‌سازی: {compress_line}",
     ]
 
     if file_size > db.AUTO_SPLIT_THRESHOLD_BYTES:
         summary = db.format_part_sizes_summary(part_sizes)
-        lines.append(f"🔒 پارت‌بندی: اجباری ({db.fa_num(total_parts)} پارت — بالای 99MB)")
-        lines.append(f"📐 اندازه‌ی پارت‌ها: {summary}")
+        lines.append(f"▫️ پارت‌بندی: اجباری ({db.fa_num(total_parts)} پارت — بالای 99MB)")
+        lines.append(f"▫️ اندازه‌ی پارت‌ها: {summary}")
         if zip_on and not is_zip and ext not in ALREADY_COMPRESSED_EXTS:
-            lines.extend(["", "💡 اگر پس از فشرده‌سازی حجم زیر 99MB شود، یک‌جا ارسال می‌شود."])
+            lines.extend(["", "اگر پس از فشرده‌سازی زیر 99MB شود، یک‌جا ارسال می‌شود."])
         elif not zip_on:
-            lines.extend(["", "💡 هر پارت در قالب ZIP بدون فشرده‌سازی ارسال می‌شود."])
+            lines.extend(["", "هر پارت داخل یک فایل ZIP بدون فشرده‌سازی قرار می‌گیرد."])
     elif total_parts > 1:
         summary = db.format_part_sizes_summary(part_sizes)
-        lines.append(f"🧩 پارت‌بندی: روشن ({db.fa_num(total_parts)} پارت)")
-        lines.append(f"📐 اندازه‌ی پارت‌ها: {summary}")
+        lines.append(f"▫️ پارت‌بندی: روشن ({db.fa_num(total_parts)} پارت)")
+        lines.append(f"▫️ اندازه‌ی پارت‌ها: {summary}")
     else:
-        lines.append("🧩 پارت‌بندی: خاموش (یک فایل)")
+        lines.append("▫️ پارت‌بندی: خاموش")
 
-    lines.extend(["", "⏱ مهلت هر آپلود یا پارت: ۶۰ ثانیه"])
+    lines.extend(["", "مهلت هر آپلود یا پارت: ۶۰ ثانیه"])
     return "\n".join(lines)
 
 
@@ -742,12 +742,12 @@ async def show_admin_settings(chat_id: int, edit_msg_id: Optional[int] = None) -
     s = db.get_global_settings()
     pause_text = "⏸ متوقف موقت" if s["uploads_paused"] else "▶️ فعال"
     text = (
-        "⚙️ <b>تنظیمات سیستم (برای همه کاربران)</b>\n\n"
-        f"🗜 فشرده‌سازی ZIP پیش‌فرض: {'روشن' if s['zip_enabled'] else 'خاموش'}\n"
-        f"🧩 پارت‌بندی پیش‌فرض (زیر 99MB): {'روشن' if s['split_enabled'] else 'خاموش'}\n"
-        f"📐 اندازه‌ی پیش‌فرض پارت: {s['split_part_mb']}MB\n"
-        f"📬 وضعیت صف آپلود: {pause_text}\n\n"
-        "فایل‌های بالای 99MB همیشه به‌صورت اجباری پارت‌بندی می‌شوند."
+        "⚙️ <b>تنظیمات سیستم</b>\n\n"
+        f"▫️ فشرده‌سازی ZIP: {'روشن' if s['zip_enabled'] else 'خاموش'}\n"
+        f"▫️ پارت‌بندی (زیر 99MB): {'روشن' if s['split_enabled'] else 'خاموش'}\n"
+        f"▫️ اندازه‌ی پارت: <i>{s['split_part_mb']}MB</i>\n"
+        f"▫️ وضعیت صف: {pause_text}\n\n"
+        "فایل‌های بالای 99MB همیشه پارت‌بندی می‌شوند."
     )
     markup = get_admin_settings_kb(s)
     if edit_msg_id:
@@ -861,16 +861,19 @@ def _format_my_file_view(task: Optional[Dict[str, Any]], has_session: Optional[b
     lines = [
         "📋 <b>فایل من</b>",
         "",
-        f"🔢 کد: <code>#{tid}</code>",
-        f"📄 فایل: <code>{db.escape_html(nm)}</code>",
-        f"📏 حجم: {db.format_size(task.get('file_size', 0))}",
-        f"📍 وضعیت: {st_fa}",
+        f"▫️ کد: <code>#{tid}</code>",
+        f"▫️ فایل: <code>{db.escape_html(nm)}</code>",
+        f"▫️ حجم: <i>{db.format_size(task.get('file_size', 0))}</i>",
+        f"▫️ وضعیت: {st_fa}",
     ]
     if st == "queued" and db.are_uploads_paused():
-        lines.append("⏸ صف آپلود موقتاً توسط ادمین متوقف است.")
+        lines.append("▫️ صف آپلود موقتاً متوقف است.")
     if total_parts > 1:
-        lines.append(f"🧩 پارت‌ها: {db.format_parts_strip(p_state, total_parts, active_part=active_p)}")
-        lines.append(f"✅ {db.fa_num(done_cnt)} | ❌ {db.fa_num(failed_cnt)} | ⏳ {db.fa_num(pending_cnt)}")
+        lines.extend([
+            "",
+            f"▫️ پارت‌ها: {db.format_parts_strip(p_state, total_parts, active_part=active_p)}",
+            f"موفق: {db.fa_num(done_cnt)} | ناموفق: {db.fa_num(failed_cnt)} | مانده: {db.fa_num(pending_cnt)}",
+        ])
 
     if task.get("cancel_requested") and st in ("downloading", "uploading"):
         lines.append("🛑 در حال توقف...")
@@ -967,24 +970,28 @@ async def show_admin_user_detail(
 
     has_sess = user_has_session(target_uid)
     is_banned = bool(u.get("is_banned"))
-    name = db.escape_html(u.get("rubika_name") or "ثبت‌نشده")
-    phone = db.escape_html(u.get("rubika_phone") or "")
-    phone_line = f"📱 شماره: <code>{phone}</code>" if phone else "📱 شماره: ثبت‌نشده"
-    sess_line = "🟢 متصل" if has_sess else "🔴 قطع"
-    ban_line = "🚫 مسدود" if is_banned else "✅ عادی"
+    name = db.escape_html((u.get("rubika_name") or "").strip())
+    phone = db.escape_html((u.get("rubika_phone") or "").strip())
+    sess_line = "متصل" if has_sess else "قطع"
+    ban_line = "مسدود" if is_banned else "عادی"
 
     lines = [
         "👤 <b>جزئیات کاربر</b>",
         "",
-        f"🆔 شناسه تلگرام: <code>{target_uid}</code>",
-        f"🏷 نام روبیکا: {name}",
-        phone_line,
-        f"🔐 نشست روبیکا: {sess_line}",
-        f"🛡 وضعیت دسترسی: {ban_line}",
-        "",
-        f"✅ موفق: {db.fa_num(u['done_cnt'])} | ❌ ناموفق: {db.fa_num(u['failed_cnt'])} | 🛑 لغو: {db.fa_num(u['cancelled_cnt'])}",
-        f"📏 حجم کل آپلود: {db.format_size(u['bytes_ul'])}",
+        f"▫️ شناسه تلگرام: <code>{target_uid}</code>",
     ]
+    if name:
+        lines.append(f"▫️ نام روبیکا: {name}")
+    if phone:
+        lines.append(f"▫️ شماره: <code>{phone}</code>")
+    lines.extend([
+        f"▫️ نشست روبیکا: {sess_line}",
+        f"▫️ وضعیت دسترسی: {ban_line}",
+        "",
+        f"▫️ موفق: <i>{db.fa_num(u['done_cnt'])}</i> | ناموفق: <i>{db.fa_num(u['failed_cnt'])}</i> | لغو: <i>{db.fa_num(u['cancelled_cnt'])}</i>",
+    ])
+    if int(u.get("bytes_ul") or 0) > 0:
+        lines.append(f"▫️ حجم کل آپلود: <i>{db.format_size(u['bytes_ul'])}</i>")
 
     rows = []
     active_task = u.get("active_task")
@@ -1100,17 +1107,17 @@ async def show_admin_task_detail(chat_id: int, task_id: int, edit_msg_id: Option
     active_p = int(t.get("current_part") or 0) if st == "uploading" else 0
 
     lines = [
-        f"📄 <b>مدیریت فایل #{task_id}</b>",
+        f"📄 <b>فایل #{task_id}</b>",
         "",
-        f"👤 کاربر: <code>{t['user_id']}</code>",
-        f"📄 نام: <code>{db.escape_html(nm)}</code>",
-        f"📏 حجم: {db.format_size(t.get('file_size', 0))}",
-        f"📍 وضعیت: {st_fa}",
+        f"▫️ کاربر: <code>{t['user_id']}</code>",
+        f"▫️ نام: <code>{db.escape_html(nm)}</code>",
+        f"▫️ حجم: <i>{db.format_size(t.get('file_size', 0))}</i>",
+        f"▫️ وضعیت: {st_fa}",
     ]
     if total_parts > 1:
-        lines.append(f"🧩 پارت‌ها: {db.format_parts_strip(p_state, total_parts, active_part=active_p)}")
+        lines.append(f"▫️ پارت‌ها: {db.format_parts_strip(p_state, total_parts, active_part=active_p)}")
     if t.get("error_code"):
-        lines.append(f"⚠️ کد خطا: <code>{db.escape_html(t['error_code'])}</code>")
+        lines.append(f"▫️ کد خطا: <code>{db.escape_html(t['error_code'])}</code>")
 
     rows = []
     if st == "queued" and int(t.get("queue_pos") or 0) > 1:
@@ -1162,19 +1169,15 @@ async def show_admin_stats(chat_id: int) -> None:
     avg_spd = db.format_speed(s["avg_ul_speed"]) if s["avg_ul_speed"] > 0 else "ندارد"
     text = (
         "📊 <b>آمار کلی ربات</b>\n\n"
-        f"👥 کاربران: {db.fa_num(s['total_users'])} (مسدود: {db.fa_num(s['banned_users'])})\n"
-        f"✅ موفق: {db.fa_num(s['done'])}\n"
-        f"❌ ناموفق: {db.fa_num(s['failed'])}\n"
-        f"🛑 لغو یا حذف‌شده: {db.fa_num(s['cancelled'])}\n"
-        f"📈 نرخ موفقیت: {rate}\n"
-        f"📏 حجم کل آپلود: {db.format_size(s['total_ul_bytes'])}\n"
-        f"⚡ میانگین سرعت آپلود: {avg_spd}\n"
-        f"{_get_disk_free_line()}\n\n"
-        "📋 <b>وضعیت صف</b>\n"
-        f"☁️ در حال آپلود: {db.fa_num(c['uploading'])}\n"
-        f"📬 در صف: {db.fa_num(c['queued'])}\n"
-        f"📥 در حال دانلود: {db.fa_num(c['downloading'])}\n"
-        f"⚠️ منتظر تلاش مجدد: {db.fa_num(c['failed_upload'])}"
+        f"▫️ کاربران: <i>{db.fa_num(s['total_users'])}</i> (مسدود: <i>{db.fa_num(s['banned_users'])}</i>)\n"
+        f"▫️ موفق: <i>{db.fa_num(s['done'])}</i> | ناموفق: <i>{db.fa_num(s['failed'])}</i> | لغو: <i>{db.fa_num(s['cancelled'])}</i>\n"
+        f"▫️ نرخ موفقیت: {rate}\n"
+        f"▫️ حجم کل آپلود: <i>{db.format_size(s['total_ul_bytes'])}</i>\n"
+        f"▫️ میانگین سرعت: <i>{avg_spd}</i>\n"
+        f"▫️ {_get_disk_free_line().replace('💾 ', '')}\n\n"
+        "<b>وضعیت صف</b>\n"
+        f"▫️ در حال آپلود: <i>{db.fa_num(c['uploading'])}</i> | در صف: <i>{db.fa_num(c['queued'])}</i>\n"
+        f"▫️ در حال دانلود: <i>{db.fa_num(c['downloading'])}</i> | منتظر تلاش مجدد: <i>{db.fa_num(c['failed_upload'])}</i>"
     )
     await bot_api_send(chat_id, text, reply_markup=get_admin_panel_keyboard())
 
@@ -1357,11 +1360,12 @@ def _format_queued_text(
 ) -> str:
     pos_line = f"{db.fa_num(pos)} از {db.fa_num(total)}" if total > 1 else "نوبت بعدی"
     lines = [
-        "📬 <b>در صف آپلود روبیکا</b>",
+        "📬 <b>در صف آپلود</b>",
         "",
-        f"🔢 کد: <code>#{task_id}</code>",
-        f"📄 فایل: <code>{db.escape_html(display_name)}</code>",
-        f"📏 حجم: {db.format_size_with_compression(file_size, original_size, zip_enabled)}",
+        f"▫️ کد: <code>#{task_id}</code>",
+        f"▫️ فایل: <code>{db.escape_html(display_name)}</code>",
+        f"▫️ حجم: <i>{db.format_size_with_compression(file_size, original_size, zip_enabled)}</i>",
+        f"▫️ جایگاه: {pos_line}",
     ]
     if total_parts > 1 and slice_bytes > 0:
         sizes: List[int] = []
@@ -1370,20 +1374,19 @@ def _format_queued_text(
             c = min(slice_bytes, rem)
             sizes.append(c)
             rem -= c
-        lines.append(f"🧩 پارت‌ها: {db.fa_num(total_parts)} ({db.format_part_sizes_summary(sizes)})")
+        lines.extend(["", f"▫️ پارت‌ها: {db.fa_num(total_parts)} ({db.format_part_sizes_summary(sizes)})"])
         done_cnt, _, _ = db.count_parts_state(parts_state, total_parts)
         if done_cnt > 0:
-            lines.append(f"📊 وضعیت: {db.format_parts_strip(parts_state, total_parts)}")
+            lines.append(f"▫️ وضعیت: {db.format_parts_strip(parts_state, total_parts)}")
     elif (
         zip_enabled
         and original_size > db.AUTO_SPLIT_THRESHOLD_BYTES
         and file_size < original_size
     ):
-        lines.append("💡 پس از فشرده‌سازی حجم زیر 99MB شد و یک‌جا ارسال می‌شود.")
+        lines.extend(["", "پس از فشرده‌سازی زیر 99MB شد و یک‌جا ارسال می‌شود."])
     paused = db.are_uploads_paused() if uploads_paused is None else uploads_paused
     if paused:
-        lines.append("⏸ صف آپلود موقتاً توسط ادمین متوقف است.")
-    lines.append(f"📍 جایگاه در صف: {pos_line}")
+        lines.extend(["", "صف آپلود موقتاً متوقف است."])
     return "\n".join(lines)
 
 
@@ -1445,11 +1448,11 @@ async def progress_display_task(
         speed_str = db.format_speed(speed) if speed > 0 else "در حال محاسبه"
         text = (
             "📥 <b>در حال دانلود از تلگرام</b>\n\n"
-            f"🔢 کد: <code>#{task_id}</code>\n"
-            f"📄 فایل: <code>{db.escape_html(display_name)}</code>\n"
-            f"📏 حجم: {db.format_size(current)} از {db.format_size(total)} ({db.fa_num(pct_str)}٪)\n"
-            f"⚡ سرعت: {speed_str}\n"
-            f"⏱ باقی‌مانده: {time_str}\n"
+            f"▫️ کد: <code>#{task_id}</code>\n"
+            f"▫️ فایل: <code>{db.escape_html(display_name)}</code>\n"
+            f"▫️ حجم: <i>{db.format_size(current)}</i> از <i>{db.format_size(total)}</i> ({db.fa_num(pct_str)}٪)\n\n"
+            f"▫️ سرعت: <i>{speed_str}</i>\n"
+            f"▫️ باقی‌مانده: {time_str}\n"
             f"<code>{format_progress_bar(percent)}</code>"
         )
         if text != prev_text:
@@ -2270,11 +2273,11 @@ async def start_handler(event: events.NewMessage.Event):
             return
 
         text = (
-            "📦 <b>انتقال فایل از تلگرام به روبیکا</b>\n\n"
-            "فایل‌ها فقط به پیام‌های ذخیره‌شده‌ی اکانت روبیکای خودتان ارسال می‌شوند.\n"
-            "• از «👤 مدیریت اکانت» وارد اکانت روبیکا شوید و فایل بفرستید.\n"
-            "• فایل‌های بالای 99MB خودکار پارت‌بندی می‌شوند تا ارسال شوند.\n"
-            "• از هر کاربر هم‌زمان فقط یک فایل روی سرور می‌ماند و هر آپلود ۶۰ ثانیه مهلت دارد."
+            "درود 👋\n\n"
+            "فایل‌های خود را مستقیم به سیو مسیج روبیکا منتقل کنید.\n"
+            "▫️ از «👤 مدیریت اکانت» وارد اکانت روبیکا شوید.\n"
+            "▫️ فایل را بفرستید تا دانلود و ارسال شود.\n\n"
+            "فایل‌های بالای 99MB خودکار پارت‌بندی می‌شوند."
         )
         await bot_api_send(event.chat_id, text, reply_markup=get_main_keyboard(is_admin_user(user_id)))
     except Exception as e:
