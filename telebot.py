@@ -1027,7 +1027,9 @@ def get_admin_settings_kb(s: Dict[str, Any], section: str = "main") -> dict:
     if section == "limits":
         return _make_inline([
             [_max_file_btn(0), _max_file_btn(100), _max_file_btn(500), _max_file_btn(1000)],
+            [{"text": "✍️ سقف حجم دلخواه (MB)", "callback_data": "adm_manual_max_file"}],
             [_quota_btn(0), _quota_btn(500), _quota_btn(1000), _quota_btn(3000)],
+            [{"text": "✍️ سهمیه‌ی دلخواه (MB)", "callback_data": "adm_manual_quota"}],
             [{"text": "↩️ بازگشت به تنظیمات", "callback_data": "adm_set_sec:main"}],
         ])
 
@@ -1167,10 +1169,14 @@ async def show_admin_settings(chat_id: int, edit_msg_id: Optional[int] = None, s
             "▫️ ردیف دوم: مهلت آپلود هر پارت"
         )
     elif section == "limits":
+        max_f = int(s.get("max_file_mb") or 0)
+        max_f_txt = "نامحدود" if max_f == 0 else f"{max_f}MB"
+        quota = int(s.get("daily_quota_mb") or 0)
+        quota_txt = "نامحدود" if quota == 0 else f"{quota}MB"
         text = (
             "🛡 <b>محدودیت و سهمیه</b>\n\n"
-            "▫️ ردیف اول: سقف حجم هر فایل\n"
-            "▫️ ردیف دوم: سهمیه‌ی روزانه‌ی کاربر"
+            f"▫️ سقف حجم هر فایل: {max_f_txt}\n"
+            f"▫️ سهمیه‌ی روزانه کاربر: {quota_txt}"
         )
     else:
         dl_limit = int(s.get("dl_speed_limit_mbs") or 0)
@@ -2856,6 +2862,9 @@ async def _cancel_active_step(chat_id: int, user_id: int) -> bool:
             broadcast_state.pop(user_id, None)
             await bot_api_send(chat_id, "🛑 ارسال همگانی لغو شد.", reply_markup=get_admin_panel_keyboard())
             await show_admin_broadcast_menu(chat_id)
+        elif mode in ("set_max_file", "set_quota"):
+            await bot_api_send(chat_id, "🛑 تنظیم مقدار لغو شد.", reply_markup=get_admin_panel_keyboard())
+            await show_admin_settings(chat_id, section="limits")
         else:
             await bot_api_send(chat_id, "🛑 عملیات لغو شد.", reply_markup=get_admin_panel_keyboard())
         return True
@@ -3515,6 +3524,23 @@ async def text_handler(event: events.NewMessage.Event):
             )
             await show_admin_admins(event.chat_id)
             return
+        if mode in ("set_max_file", "set_quota"):
+            raw_mb = db.to_ascii_digits(text).strip()
+            if not raw_mb.isdigit():
+                await bot_api_send(event.chat_id, "⚠️ مقدار باید فقط عدد (بر حسب MB، و 0 برای نامحدود) باشد. دوباره بفرستید (یا «انصراف»):")
+                return
+            val_mb = int(raw_mb)
+            if val_mb > 200000:
+                await bot_api_send(event.chat_id, "⚠️ مقدار بیش از حد مجاز است (حداکثر 200000MB). دوباره بفرستید (یا «انصراف»):")
+                return
+            admin_input_state.pop(user_id, None)
+            setting_key = "global_max_file_mb" if mode == "set_max_file" else "global_daily_quota_mb"
+            db.set_global_setting(setting_key, str(val_mb))
+            label = "سقف حجم هر فایل" if mode == "set_max_file" else "سهمیه‌ی روزانه کاربر"
+            val_txt = "نامحدود" if val_mb == 0 else f"{val_mb}MB"
+            await bot_api_send(event.chat_id, f"✅ {label} روی {val_txt} تنظیم شد.", reply_markup=get_admin_panel_keyboard())
+            await show_admin_settings(event.chat_id, section="limits")
+            return
         if mode == "add_channel_title":
             title = text.strip()[:60]
             if len(title) < 2:
@@ -3859,6 +3885,21 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         db.set_global_setting("global_daily_quota_mb", str(mb))
         await _ans("ذخیره شد")
         await show_admin_settings(event.chat_id, edit_msg_id=message.id, section="limits")
+        return
+
+    if data == "adm_manual_max_file" or data == "adm_manual_quota":
+        if not is_admin:
+            await _ans("دسترسی ندارید.", alert=True)
+            return
+        mode = "set_max_file" if data == "adm_manual_max_file" else "set_quota"
+        admin_input_state[user_id] = {"mode": mode, "created_at": time.time()}
+        await _ans()
+        title = "سقف حجم هر فایل" if mode == "set_max_file" else "سهمیه‌ی روزانه‌ی کاربر"
+        await bot_api_send(
+            event.chat_id,
+            f"✍️ مقدار {title} را بر حسب <b>MB</b> بفرستید (مثلاً <code>250</code> یا <code>0</code> برای نامحدود).\nبرای لغو «انصراف» بفرستید.",
+            reply_markup=get_login_cancel_kb(),
+        )
         return
 
     if data.startswith("adm_set_sec:"):
