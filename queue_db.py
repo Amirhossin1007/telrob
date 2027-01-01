@@ -147,12 +147,12 @@ def format_part_sizes_summary(part_sizes: List[int]) -> str:
     if len(part_sizes) == 1:
         return format_size(part_sizes[0])
     if len(part_sizes) <= 4:
-        return " | ".join(f"پارت {fa_num(i)}: {format_size(sz)}" for i, sz in enumerate(part_sizes, start=1))
+        return " | ".join(f"P{i}: {format_size(sz)}" for i, sz in enumerate(part_sizes, start=1))
     first = part_sizes[0]
     last = part_sizes[-1]
     full_count = len(part_sizes) - 1
     if all(sz == first for sz in part_sizes[:-1]):
-        return f"{fa_num(full_count)} × {format_size(first)} + پارت {fa_num(len(part_sizes))}: {format_size(last)}"
+        return f"{fa_num(full_count)} × {format_size(first)} + P{len(part_sizes)}: {format_size(last)}"
     return f"{fa_num(len(part_sizes))} پارت (حدود {format_size(first)}، آخری: {format_size(last)})"
 
 
@@ -214,13 +214,13 @@ def format_parts_strip(state: Dict[str, str], total_parts: int, active_part: int
     for i in range(1, total_parts + 1):
         st = state.get(str(i), "pending")
         if i == active_part and st != "done":
-            items.append(f"{fa_num(i)}:☁️")
+            items.append(f"P{i}:☁️")
         elif st == "done":
-            items.append(f"{fa_num(i)}:✅")
+            items.append(f"P{i}:✅")
         elif st == "failed":
-            items.append(f"{fa_num(i)}:❌")
+            items.append(f"P{i}:❌")
         else:
-            items.append(f"{fa_num(i)}:⏳")
+            items.append(f"P{i}:⏳")
     return "  ".join(items)
 
 

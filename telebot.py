@@ -743,7 +743,7 @@ async def show_account_management(chat_id: int, user_id: int, edit_msg_id: Optio
     saved_note = ""
     if slot:
         st_txt = _status_label_fa(slot["status"], slot.get("queue_pos", 0), slot.get("total_queued", 0))
-        saved_note = f"\n📋 فایل روی سرور: <code>#{db.fa_num(slot['id'])}</code> ({st_txt})"
+        saved_note = f"\n📋 فایل روی سرور: <code>#{slot['id']}</code> ({st_txt})"
 
     loading_text = (
         "👤 <b>مدیریت اکانت روبیکا</b>\n\n"
@@ -826,7 +826,7 @@ def _format_my_file_view(task: Optional[Dict[str, Any]]):
     lines = [
         "📋 <b>فایل من</b>",
         "",
-        f"🔢 کد: <code>#{db.fa_num(tid)}</code>",
+        f"🔢 کد: <code>#{tid}</code>",
         f"📄 فایل: <code>{db.escape_html(nm)}</code>",
         f"📏 حجم: {db.format_size(task.get('file_size', 0))}",
         f"📍 وضعیت: {st_fa}",
@@ -960,8 +960,8 @@ async def show_admin_user_detail(
     if active_task:
         tid = int(active_task["id"])
         st_fa = _status_label_fa(active_task["status"], active_task.get("queue_pos", 0), active_task.get("total_queued", 0))
-        lines.append(f"\n📦 فایل فعلی: <code>#{db.fa_num(tid)}</code> ({st_fa})")
-        rows.append([{"text": f"📋 مدیریت فایل #{db.fa_num(tid)}", "callback_data": f"adm_task:{tid}", "style": "primary"}])
+        lines.append(f"\n📦 فایل فعلی: <code>#{tid}</code> ({st_fa})")
+        rows.append([{"text": f"📋 مدیریت فایل #{tid}", "callback_data": f"adm_task:{tid}", "style": "primary"}])
         if active_task["status"] == "failed_upload":
             rows.append([
                 {"text": "🔁 تلاش مجدد", "callback_data": f"retry_task:{tid}", "style": "success"},
@@ -1027,7 +1027,7 @@ async def show_admin_queue(chat_id: int, edit_msg_id: Optional[int] = None) -> N
                 icon, style = "⚠️", "danger"
             else:
                 icon, style = "⏳", "primary"
-            label = f"{icon} #{db.fa_num(tid)} | {sz}{part_txt}"
+            label = f"{icon} #{tid} | {sz}{part_txt}"
             rows.append([{"text": label, "callback_data": f"adm_task:{tid}", "style": style}])
         rows.append([{"text": "🔄 به‌روزرسانی", "callback_data": "adm_queue", "style": "primary"}])
         markup = _make_inline(rows)
@@ -1057,7 +1057,7 @@ async def show_admin_task_detail(chat_id: int, task_id: int, edit_msg_id: Option
     active_p = int(t.get("current_part") or 0) if st == "uploading" else 0
 
     lines = [
-        f"📄 <b>مدیریت فایل #{db.fa_num(task_id)}</b>",
+        f"📄 <b>مدیریت فایل #{task_id}</b>",
         "",
         f"👤 کاربر: <code>{t['user_id']}</code>",
         f"📄 نام: <code>{db.escape_html(nm)}</code>",
@@ -1294,7 +1294,7 @@ def _format_queued_text(
     lines = [
         "📬 <b>در صف آپلود روبیکا</b>",
         "",
-        f"🔢 کد: <code>#{db.fa_num(task_id)}</code>",
+        f"🔢 کد: <code>#{task_id}</code>",
         f"📄 فایل: <code>{db.escape_html(display_name)}</code>",
         f"📏 حجم: {db.format_size(file_size)}",
     ]
@@ -1373,7 +1373,7 @@ async def progress_display_task(
         speed_str = db.format_speed(speed) if speed > 0 else "در حال محاسبه"
         text = (
             "📥 <b>در حال دانلود از تلگرام</b>\n\n"
-            f"🔢 کد: <code>#{db.fa_num(task_id)}</code>\n"
+            f"🔢 کد: <code>#{task_id}</code>\n"
             f"📄 فایل: <code>{db.escape_html(display_name)}</code>\n"
             f"📏 حجم: {db.format_size(current)} از {db.format_size(total)} ({db.fa_num(pct_str)}٪)\n"
             f"⚡ سرعت: {speed_str}\n"
@@ -1418,7 +1418,7 @@ async def _run_single_download(task: Dict[str, Any]) -> None:
     if not status_msg_id:
         status_msg_id = await bot_api_send(
             chat_id,
-            f"📥 در حال آماده‌سازی دانلود...\n🔢 کد: <code>#{db.fa_num(task_id)}</code>",
+            f"📥 در حال آماده‌سازی دانلود...\n🔢 کد: <code>#{task_id}</code>",
             reply_markup=get_task_cancel_kb(task_id, "🛑 لغو دانلود"),
             reply_to_message_id=original_msg_id,
         ) or 0
@@ -1576,7 +1576,7 @@ async def _run_single_download(task: Dict[str, Any]) -> None:
             if status_msg_id:
                 await bot_api_edit(
                     chat_id, status_msg_id,
-                    f"🛑 <b>دانلود لغو شد و فایل پاک شد</b>\n\n🔢 کد: <code>#{db.fa_num(task_id)}</code>",
+                    f"🛑 <b>دانلود لغو شد و فایل پاک شد</b>\n\n🔢 کد: <code>#{task_id}</code>",
                     reply_markup=_empty_inline(), important=True,
                 )
             return
@@ -1591,7 +1591,7 @@ async def _run_single_download(task: Dict[str, Any]) -> None:
                         chat_id, status_msg_id,
                         (
                             "🗜 <b>در حال فشرده‌سازی به ZIP</b>\n\n"
-                            f"🔢 کد: <code>#{db.fa_num(task_id)}</code>\n"
+                            f"🔢 کد: <code>#{task_id}</code>\n"
                             f"📄 فایل: <code>{db.escape_html(final_stored_name)}</code>"
                         ),
                         reply_markup=get_task_cancel_kb(task_id, "🛑 لغو"),
@@ -1609,7 +1609,7 @@ async def _run_single_download(task: Dict[str, Any]) -> None:
                     if status_msg_id:
                         await bot_api_edit(
                             chat_id, status_msg_id,
-                            f"🛑 <b>عملیات لغو شد و فایل پاک شد</b>\n\n🔢 کد: <code>#{db.fa_num(task_id)}</code>",
+                            f"🛑 <b>عملیات لغو شد و فایل پاک شد</b>\n\n🔢 کد: <code>#{task_id}</code>",
                             reply_markup=_empty_inline(), important=True,
                         )
                     return
@@ -1625,7 +1625,7 @@ async def _run_single_download(task: Dict[str, Any]) -> None:
                     if status_msg_id:
                         await bot_api_edit(
                             chat_id, status_msg_id,
-                            f"❌ <b>{err_txt}</b>\n\n🔢 کد: <code>#{db.fa_num(task_id)}</code>",
+                            f"❌ <b>{err_txt}</b>\n\n🔢 کد: <code>#{task_id}</code>",
                             reply_markup=_empty_inline(), important=True,
                         )
                     await send_error_report("zip", f"#{task_id} - {raw_stored_name}", str(e))
@@ -1647,7 +1647,7 @@ async def _run_single_download(task: Dict[str, Any]) -> None:
                 if status_msg_id:
                     await bot_api_edit(
                         chat_id, status_msg_id,
-                        f"🛑 <b>عملیات لغو شد و فایل پاک شد</b>\n\n🔢 کد: <code>#{db.fa_num(task_id)}</code>",
+                        f"🛑 <b>عملیات لغو شد و فایل پاک شد</b>\n\n🔢 کد: <code>#{task_id}</code>",
                         reply_markup=_empty_inline(), important=True,
                     )
                 return
@@ -1681,7 +1681,7 @@ async def _run_single_download(task: Dict[str, Any]) -> None:
         if status_msg_id:
             await bot_api_edit(
                 chat_id, status_msg_id,
-                f"❌ <b>دانلود انجام نشد</b>\n\n🔢 کد: <code>#{db.fa_num(task_id)}</code>\n{user_err}",
+                f"❌ <b>دانلود انجام نشد</b>\n\n🔢 کد: <code>#{task_id}</code>\n{user_err}",
                 reply_markup=_empty_inline(), important=True,
             )
         if not source_unavailable:
@@ -1694,7 +1694,7 @@ async def _run_single_download(task: Dict[str, Any]) -> None:
         if status_msg_id:
             await bot_api_edit(
                 chat_id, status_msg_id,
-                f"❌ <b>خطا در دانلود یا آماده‌سازی</b>\n\n🔢 کد: <code>#{db.fa_num(task_id)}</code>\nدوباره فایل را بفرستید.",
+                f"❌ <b>خطا در دانلود یا آماده‌سازی</b>\n\n🔢 کد: <code>#{task_id}</code>\nدوباره فایل را بفرستید.",
                 reply_markup=_empty_inline(), important=True,
             )
         await send_error_report("download", f"#{task_id} - {raw_stored_name}", str(e))
@@ -1778,7 +1778,7 @@ async def _start_or_prompt_replace(
             chat_id, status_msg_id,
             (
                 "⚠️ <b>فقط یک فایل از شما می‌تواند روی سرور باشد</b>\n\n"
-                f"📄 فایل فعلی: <code>#{db.fa_num(other_task['id'])}</code> (<code>{db.escape_html(old_name)}</code>)\n"
+                f"📄 فایل فعلی: <code>#{other_task['id']}</code> (<code>{db.escape_html(old_name)}</code>)\n"
                 f"📍 وضعیت: {old_status}\n\n"
                 "می‌خواهید فایل قبلی پاک شود و فایل جدید دانلود شود؟"
             ),
@@ -1799,7 +1799,7 @@ async def _start_or_prompt_replace(
         if old_msg_id and old_msg_id != status_msg_id:
             await bot_api_edit(
                 chat_id, old_msg_id,
-                f"🗑 <b>فایل جایگزین و پاک شد</b>\n\n🔢 کد: <code>#{db.fa_num(old_id)}</code>",
+                f"🗑 <b>فایل جایگزین و پاک شد</b>\n\n🔢 کد: <code>#{old_id}</code>",
                 reply_markup=_empty_inline(),
             )
 
@@ -1808,7 +1808,7 @@ async def _start_or_prompt_replace(
         chat_id, status_msg_id,
         (
             "📥 <b>در حال شروع دانلود</b>\n\n"
-            f"🔢 کد: <code>#{db.fa_num(new_task_id)}</code>\n"
+            f"🔢 کد: <code>#{new_task_id}</code>\n"
             f"📄 فایل: <code>{db.escape_html(stored_name)}</code>"
         ),
         reply_markup=get_task_cancel_kb(new_task_id, "🛑 لغو"),
@@ -2284,7 +2284,7 @@ async def media_handler(event: events.NewMessage.Event):
                 event.chat_id,
                 (
                     "⚠️ <b>فقط یک فایل از شما می‌تواند روی سرور باشد</b>\n\n"
-                    f"📄 فایل فعلی: <code>#{db.fa_num(existing['id'])}</code> (<code>{db.escape_html(old_name)}</code>)\n"
+                    f"📄 فایل فعلی: <code>#{existing['id']}</code> (<code>{db.escape_html(old_name)}</code>)\n"
                     f"📍 وضعیت: {old_status}\n\n"
                     f"📥 فایل جدید: <code>{db.escape_html(file_info['file_name'])}</code> ({db.format_size(file_size)})\n\n"
                     "می‌خواهید فایل قبلی پاک شود و فایل جدید دانلود شود؟"
@@ -2463,7 +2463,7 @@ async def callback_handler(event: events.CallbackQuery.Event):
             if t_msg_id and t_msg_id != message.id:
                 await bot_api_edit(
                     event.chat_id, t_msg_id,
-                    f"🗑 <b>فایل پاک شد</b>\n\n🔢 کد: <code>#{db.fa_num(tid)}</code>\nچون اکانت روبیکا حذف شد، این فایل هم پاک شد.",
+                    f"🗑 <b>فایل پاک شد</b>\n\n🔢 کد: <code>#{tid}</code>\nچون اکانت روبیکا حذف شد، این فایل هم پاک شد.",
                     reply_markup=_empty_inline(),
                 )
         delete_user_session(user_id)
@@ -2767,7 +2767,7 @@ async def callback_handler(event: events.CallbackQuery.Event):
             if t_chat and t_msg:
                 await bot_api_edit(
                     t_chat, t_msg,
-                    f"🔐 <b>نشست روبیکای شما توسط ادمین حذف شد</b>\n\n🔢 کد فایل پاک‌شده: <code>#{db.fa_num(tid)}</code>",
+                    f"🔐 <b>نشست روبیکای شما توسط ادمین حذف شد</b>\n\n🔢 کد فایل پاک‌شده: <code>#{tid}</code>",
                     reply_markup=_empty_inline(),
                 )
         delete_user_session(target_uid)
@@ -2939,7 +2939,7 @@ async def callback_handler(event: events.CallbackQuery.Event):
             if t_chat_id and t_msg_id:
                 await bot_api_edit(
                     t_chat_id, t_msg_id,
-                    f"🛑 <b>عملیات لغو شد و فایل پاک شد</b>\n\n🔢 کد: <code>#{db.fa_num(task_id)}</code>\n📄 فایل: <code>{db.escape_html(nm)}</code>",
+                    f"🛑 <b>عملیات لغو شد و فایل پاک شد</b>\n\n🔢 کد: <code>#{task_id}</code>\n📄 فایل: <code>{db.escape_html(nm)}</code>",
                     reply_markup=_empty_inline(),
                     important=True,
                 )
@@ -2951,7 +2951,7 @@ async def callback_handler(event: events.CallbackQuery.Event):
             if t_chat_id and t_msg_id and task.get("prev_status") == "uploading":
                 await bot_api_edit(
                     t_chat_id, t_msg_id,
-                    f"🛑 <b>در حال لغو آپلود</b>\n\n🔢 کد: <code>#{db.fa_num(task_id)}</code>",
+                    f"🛑 <b>در حال لغو آپلود</b>\n\n🔢 کد: <code>#{task_id}</code>",
                     reply_markup=_empty_inline(),
                 )
 
@@ -2976,9 +2976,9 @@ async def _notify_recovered_downloads(recovered: List[Dict[str, Any]]) -> None:
         if not chat_id or not msg_id:
             continue
         if t.get("cancel_requested"):
-            text = f"🛑 <b>دانلود لغو شد و فایل پاک شد</b>\n\n🔢 کد: <code>#{db.fa_num(t['id'])}</code>"
+            text = f"🛑 <b>دانلود لغو شد و فایل پاک شد</b>\n\n🔢 کد: <code>#{t['id']}</code>"
         else:
-            text = f"❌ <b>دانلود به دلیل ری‌استارت متوقف شد</b>\n\n🔢 کد: <code>#{db.fa_num(t['id'])}</code>\nلطفاً دوباره فایل را بفرستید."
+            text = f"❌ <b>دانلود به دلیل ری‌استارت متوقف شد</b>\n\n🔢 کد: <code>#{t['id']}</code>\nلطفاً دوباره فایل را بفرستید."
         await bot_api_edit(chat_id, msg_id, text, reply_markup=_empty_inline())
 
 
