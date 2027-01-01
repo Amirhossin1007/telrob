@@ -749,8 +749,11 @@ def process_task(task: Dict[str, Any]) -> None:
     total_parts = db_total_parts
     parts_state = db.make_initial_parts_state(1)
     upload_timeout_sec = PART_UPLOAD_TIMEOUT_SEC
+    force_split_enabled = True
     try:
-        upload_timeout_sec = int(db.get_global_settings().get("upload_timeout_sec") or PART_UPLOAD_TIMEOUT_SEC)
+        gs = db.get_global_settings()
+        upload_timeout_sec = int(gs.get("upload_timeout_sec") or PART_UPLOAD_TIMEOUT_SEC)
+        force_split_enabled = bool(gs.get("force_split_enabled", True))
     except Exception:
         pass
     avg_hist_speed = db.get_avg_upload_speed()
@@ -809,8 +812,10 @@ def process_task(task: Dict[str, Any]) -> None:
             slice_bytes = max_safe_slice
 
         # Resolve definitive split plan from real file size + DB flags/part count
-        if slice_bytes <= 0 and (file_size > db.AUTO_SPLIT_THRESHOLD_BYTES or split_enabled_flag):
-            calc_slice, calc_parts, _ = db.compute_split_plan(file_size, split_enabled_flag, split_part_mb_cfg)
+        if slice_bytes <= 0 and ((force_split_enabled and file_size > db.AUTO_SPLIT_THRESHOLD_BYTES) or split_enabled_flag):
+            calc_slice, calc_parts, _ = db.compute_split_plan(
+                file_size, split_enabled_flag, split_part_mb_cfg, force_split=force_split_enabled
+            )
             if calc_slice > 0 and calc_parts > 1:
                 slice_bytes = calc_slice
 

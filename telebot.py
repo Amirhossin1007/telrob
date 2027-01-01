@@ -913,7 +913,7 @@ def get_send_confirm_kb(
     rows.append([{"text": safe_label, "callback_data": f"toggle_file_safe:{original_msg_id}"}])
     rows.append([{"text": "✏️ تغییر نام فایل", "callback_data": f"edit_file_name:{original_msg_id}"}])
 
-    if file_size > db.AUTO_SPLIT_THRESHOLD_BYTES:
+    if file_size > db.AUTO_SPLIT_THRESHOLD_BYTES and bool(db.get_global_settings().get("force_split_enabled", True)):
         rows.append([
             {
                 "text": f"🔒 پارت‌بندی: اجباری ({part_mb}MB)",
@@ -953,6 +953,16 @@ def get_admin_settings_kb(s: Dict[str, Any]) -> dict:
     split_btn: Dict[str, Any] = {"text": split_label, "callback_data": "adm_toggle_split"}
     if s["split_enabled"]:
         split_btn["style"] = "success"
+
+    force_split_on = bool(s.get("force_split_enabled", True))
+    force_split_label = (
+        "🔒 قفل پارت‌بندی اجباری (بالای 99MB): روشن"
+        if force_split_on
+        else "🔓 قفل پارت‌بندی اجباری (بالای 99MB): خاموش"
+    )
+    force_split_btn: Dict[str, Any] = {"text": force_split_label, "callback_data": "adm_toggle_force_split"}
+    if force_split_on:
+        force_split_btn["style"] = "success"
 
     pause_label = "▶️ از سرگیری صف آپلود" if s["uploads_paused"] else "⏸ توقف موقت صف آپلود"
     pause_style = "success" if s["uploads_paused"] else "danger"
@@ -1013,6 +1023,7 @@ def get_admin_settings_kb(s: Dict[str, Any]) -> dict:
     return _make_inline([
         [zip_btn],
         [split_btn],
+        [force_split_btn],
         [_size_btn(20), _size_btn(45), _size_btn(95)],
         [_speed_btn(0), _speed_btn(10), _speed_btn(15), _speed_btn(25)],
         [_timeout_btn(45), _timeout_btn(60), _timeout_btn(90), _timeout_btn(120)],
@@ -1146,8 +1157,7 @@ async def show_admin_settings(chat_id: int, edit_msg_id: Optional[int] = None) -
     s = db.get_global_settings()
     text = (
         "⚙️ <b>تنظیمات سیستم</b>\n\n"
-        "ترتیب ردیف‌ها: سایز پارت · سقف سرعت دانلود · مهلت آپلود · سقف حجم فایل · سهمیه‌ی روزانه\n"
-        "فایل‌های بالای 99MB همیشه پارت‌بندی می‌شوند."
+        "ترتیب ردیف‌ها: سایز پارت · سقف سرعت دانلود · مهلت آپلود · سقف حجم فایل · سهمیه‌ی روزانه"
     )
     markup = get_admin_settings_kb(s)
     if edit_msg_id:
@@ -2386,7 +2396,10 @@ async def _run_single_download(task: Dict[str, Any]) -> None:
                     return
 
             final_size = prepared_path.stat().st_size
-            slice_bytes, total_parts, _ = db.compute_split_plan(final_size, split_enabled, split_part_mb)
+            force_split_on = bool(db.get_global_settings().get("force_split_enabled", True))
+            slice_bytes, total_parts, _ = db.compute_split_plan(
+                final_size, split_enabled, split_part_mb, force_split=force_split_on
+            )
 
             pos = db.mark_task_queued(
                 task_id=task_id,
@@ -2503,7 +2516,8 @@ async def _start_or_prompt_replace(
     zip_pw = (str(file_info.get("zip_password") or "").strip() or _generate_zip_password()) if safe_on else ""
     split_on = bool(file_info.get("split_enabled", False))
     part_mb = int(file_info.get("split_part_mb") or db.DEFAULT_SPLIT_PART_MB)
-    slice_bytes, total_parts, _ = db.compute_split_plan(file_size, split_on, part_mb)
+    force_split_on = bool(db.get_global_settings().get("force_split_enabled", True))
+    slice_bytes, total_parts, _ = db.compute_split_plan(file_size, split_on, part_mb, force_split=force_split_on)
 
     new_task_id, other_task = db.create_or_replace_task(
         user_id=user_id,
@@ -3299,7 +3313,11 @@ async def media_handler(event: events.NewMessage.Event):
             "file_name": db.safe_filename(media_info["file_name"]),
             "zip_enabled": False if is_zip else bool(g["zip_enabled"]),
             "safe_mode": False,
-            "split_enabled": True if file_size > db.AUTO_SPLIT_THRESHOLD_BYTES else bool(g["split_enabled"]),
+            "split_enabled": (
+                True
+                if (bool(g.get("force_split_enabled", True)) and file_size > db.AUTO_SPLIT_THRESHOLD_BYTES)
+                else bool(g["split_enabled"])
+            ),
             "split_part_mb": int(g["split_part_mb"]),
             "created_at": time.time(),
         }
@@ -4137,7 +4155,7 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         if not info or int(info.get("user_id") or 0) != int(user_id):
             await _ans("اطلاعات فایل منقضی شده است.", alert=True)
             return
-        if int(info.get("file_size") or 0) > db.AUTO_SPLIT_THRESHOLD_BYTES:
+        if int(info.get("file_size") or 0) > db.AUTO_SPLIT_THRESHOLD_BYTES and bool(db.get_global_settings().get("force_split_enabled", True)):
             await _ans(
                 "حجم این فایل بالای 99MB است و پارت‌بندی اجباری است.",
                 alert=True,
@@ -4271,6 +4289,17 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         s = db.get_global_settings()
         db.set_global_setting("global_split_enabled", "0" if s["split_enabled"] else "1")
         await _ans("ذخیره شد")
+        await show_admin_settings(event.chat_id, edit_msg_id=message.id)
+        return
+
+    if data == "adm_toggle_force_split":
+        if not is_admin:
+            await _ans("دسترسی ندارید.", alert=True)
+            return
+        s = db.get_global_settings()
+        new_val = "0" if s.get("force_split_enabled", True) else "1"
+        db.set_global_setting("global_force_split_enabled", new_val)
+        await _ans("قفل پارت‌بندی اجباری روشن شد" if new_val == "1" else "قفل پارت‌بندی اجباری خاموش شد")
         await show_admin_settings(event.chat_id, edit_msg_id=message.id)
         return
 

@@ -42,6 +42,7 @@ DEFAULT_SETTINGS = {
     "global_zip_enabled": "1",
     "global_split_enabled": "0",
     "global_split_part_mb": str(DEFAULT_SPLIT_PART_MB),
+    "global_force_split_enabled": "1",
     "global_uploads_paused": "0",
     "global_dl_speed_limit_mbs": "0",
     "global_upload_timeout_sec": "60",
@@ -154,17 +155,18 @@ def compute_split_plan(
     file_size: int,
     split_enabled: bool,
     split_part_mb: int,
+    force_split: bool = True,
 ) -> Tuple[int, int, List[int]]:
     """
     Returns (slice_bytes, total_parts, part_sizes_list).
-    Files strictly above 99 MB are ALWAYS split (capped at 95 MB per part).
+    Files strictly above 99 MB are split when force_split is True.
     """
     file_size = max(int(file_size or 0), 0)
     clamped_mb = min(max(int(split_part_mb or DEFAULT_SPLIT_PART_MB), MIN_SPLIT_PART_MB), MAX_SPLIT_PART_MB)
     max_raw_bytes = clamped_mb * 1000 * 1000
     effective_slice = max(min(max_raw_bytes, MAX_SPLIT_PART_BYTES) - ZIP_WRAPPER_OVERHEAD_BYTES, 1024 * 1024)
 
-    must_split = file_size > AUTO_SPLIT_THRESHOLD_BYTES
+    must_split = bool(force_split) and file_size > AUTO_SPLIT_THRESHOLD_BYTES
     should_split = must_split or (split_enabled and file_size > effective_slice)
 
     if not should_split or file_size <= 0:
@@ -472,6 +474,7 @@ def get_global_settings() -> Dict[str, Any]:
         "zip_enabled": raw["global_zip_enabled"] == "1",
         "split_enabled": raw["global_split_enabled"] == "1",
         "split_part_mb": part_mb,
+        "force_split_enabled": raw["global_force_split_enabled"] == "1",
         "uploads_paused": raw["global_uploads_paused"] == "1",
         "dl_speed_limit_mbs": dl_limit_mbs,
         "upload_timeout_sec": ul_timeout,
