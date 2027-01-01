@@ -862,7 +862,7 @@ def _build_send_confirm_text(file_info: Dict[str, Any]) -> str:
     ul_timeout = int(g.get("upload_timeout_sec") or 60)
     avg_ul_speed = db.get_avg_upload_speed()
     eta_sec = db.estimate_upload_seconds(file_size, total_parts, avg_ul_speed, inter_part_delay_sec=5.0)
-    eta_line = f"▫️ تخمین آپلود: ~{db.format_duration_fa(eta_sec)}" if eta_sec > 0 else ""
+    eta_line = f"▫️ تخمین آپلود: {db.format_eta_fa(eta_sec)}" if eta_sec > 0 else ""
 
     footer = [f"▫️ مهلت هر آپلود یا پارت: {db.fa_num(ul_timeout)} ثانیه"]
     if eta_line:
@@ -1622,6 +1622,7 @@ async def progress_display_task(
     ema_speed = 0.0
     smooth_remaining = 0.0
     slow_streak = 0
+    stall_since: Optional[float] = None
     first_calc = True
     last_wall_tick = start_time
 
@@ -1644,6 +1645,7 @@ async def progress_display_task(
             last_bytes = current
             last_sample_time = now
             if inst_speed > 0:
+                stall_since = None
                 if ema_speed <= 0:
                     ema_speed = inst_speed
                 else:
@@ -1651,6 +1653,8 @@ async def progress_display_task(
                     alpha = 0.20 if inst_speed >= ema_speed else 0.10
                     ema_speed = alpha * inst_speed + (1.0 - alpha) * ema_speed
             elif current > 0:
+                if stall_since is None:
+                    stall_since = now
                 # Brief stall: blend gently toward overall average without zeroing out
                 avg_so_far = current / max(now - start_time, 0.1)
                 ema_speed = 0.90 * ema_speed + 0.10 * avg_so_far if ema_speed > 0 else avg_so_far
@@ -1658,6 +1662,8 @@ async def progress_display_task(
         percent = min((current / total) * 100.0, 100.0)
         if percent >= 100.0:
             time_str = "پایان"
+        elif stall_since is not None and (now - stall_since) >= 8.0:
+            time_str = "در حال انتظار..."
         elif ema_speed > 0 and current < total:
             remaining_bytes = max(total - current, 0)
             target_eta = remaining_bytes / ema_speed
@@ -1682,7 +1688,7 @@ async def progress_display_task(
                             smooth_remaining += min(diff * 0.15, max_step)
                     else:
                         slow_streak = 0
-            time_str = db.format_duration_fa(max(smooth_remaining, 1.0))
+            time_str = db.format_eta_fa(max(smooth_remaining, 1.0))
         else:
             time_str = "در حال محاسبه"
 

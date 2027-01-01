@@ -558,7 +558,7 @@ def _format_upload_text(
         f"▫️ زمان: {db.format_duration_fa(elapsed_sec)} از {db.fa_num(timeout_sec)} ثانیه",
     ])
     if eta_sec > 0:
-        lines.append(f"▫️ تخمین کل باقی‌مانده: ~{db.format_duration_fa(eta_sec)}")
+        lines.append(f"▫️ تخمین کل باقی‌مانده: {db.format_eta_fa(eta_sec)}")
     return "\n".join(lines)
 
 

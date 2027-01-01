@@ -115,7 +115,7 @@ def format_size_with_compression(
 
 
 def format_duration_fa(seconds: float) -> str:
-    """Persian duration text with Persian digits (e.g. '۱ دقیقه و ۲۵ ثانیه')."""
+    """Persian elapsed duration text with Persian digits (e.g. '۱ دقیقه و ۲۵ ثانیه')."""
     sec = max(int(round(seconds or 0)), 0)
     if sec < 60:
         return f"{fa_num(sec)} ثانیه"
@@ -126,6 +126,25 @@ def format_duration_fa(seconds: float) -> str:
     h = sec // 3600
     m = (sec % 3600) // 60
     return f"{fa_num(h)} ساعت و {fa_num(m)} دقیقه" if m > 0 else f"{fa_num(h)} ساعت"
+
+
+def format_eta_fa(seconds: float) -> str:
+    """Standard UX remaining-time (ETA) formatting in Persian."""
+    sec = max(int(round(seconds or 0)), 0)
+    if sec < 10:
+        return "چند ثانیه"
+    if sec < 60:
+        return f"{fa_num(sec)} ثانیه"
+    if sec < 120:
+        m = sec // 60
+        s = sec % 60
+        return f"حدود {fa_num(m)} دقیقه و {fa_num(s)} ثانیه" if s >= 10 else f"حدود {fa_num(m)} دقیقه"
+    if sec < 3600:
+        m = max(int(round(sec / 60.0)), 1)
+        return f"حدود {fa_num(m)} دقیقه"
+    h = sec // 3600
+    m = (sec % 3600) // 60
+    return f"حدود {fa_num(h)} ساعت و {fa_num(m)} دقیقه" if m > 0 else f"حدود {fa_num(h)} ساعت"
 
 
 def compute_split_plan(
