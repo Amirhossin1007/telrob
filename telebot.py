@@ -207,6 +207,26 @@ def _empty_inline() -> dict:
     return {"inline_keyboard": []}
 
 
+def _remove_reply_kb() -> dict:
+    return {"remove_keyboard": True}
+
+
+async def bot_api_delete(chat_id: int, message_id: int) -> bool:
+    if not chat_id or not message_id:
+        return False
+    try:
+        session = await _get_http_session()
+        async with session.post(
+            f"{TG_API_BASE}/deleteMessage",
+            json={"chat_id": int(chat_id), "message_id": int(message_id)},
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as resp:
+            data = await resp.json()
+            return bool(data.get("ok"))
+    except Exception:
+        return False
+
+
 async def bot_api_send(
     chat_id: int,
     text: str,
@@ -578,11 +598,26 @@ def is_admin_user(user_id: int) -> bool:
     return int(user_id) == int(ADMIN_USER_ID)
 
 
+def _main_menu_text() -> str:
+    return (
+        "درود 👋\n\n"
+        "فایل‌های خود را مستقیم به سیو مسیج روبیکا منتقل کنید.\n"
+        "▫️ از «👤 مدیریت اکانت» وارد اکانت روبیکا شوید.\n"
+        "▫️ فایل را بفرستید تا دانلود و ارسال شود.\n\n"
+        "فایل‌های بالای 99MB خودکار پارت‌بندی می‌شوند."
+    )
+
+
 def get_main_keyboard(is_admin: bool = False) -> dict:
-    row1 = [{"text": "👤 مدیریت اکانت"}, {"text": "📋 فایل من"}]
+    rows = [
+        [
+            {"text": "👤 مدیریت اکانت", "callback_data": "nav_account"},
+            {"text": "📁 فایل من", "callback_data": "nav_myfiles"},
+        ]
+    ]
     if is_admin:
-        return _make_reply_kb([row1, [{"text": "🛠 پنل مدیریت"}]], resize=True, one_time=False)
-    return _make_reply_kb([row1], resize=True, one_time=False)
+        rows.append([{"text": "🛠 پنل مدیریت", "callback_data": "nav_admin", "style": "primary"}])
+    return _make_inline(rows)
 
 
 def get_admin_panel_keyboard() -> dict:
@@ -598,11 +633,17 @@ def get_admin_panel_keyboard() -> dict:
 
 
 def get_account_kb_none() -> dict:
-    return _make_inline([[{"text": "➕ افزودن اکانت", "callback_data": "acct_add", "style": "success"}]])
+    return _make_inline([
+        [{"text": "➕ افزودن اکانت", "callback_data": "acct_add", "style": "success"}],
+        [{"text": "↩️ بازگشت", "callback_data": "nav_home"}],
+    ])
 
 
 def get_account_kb_connected() -> dict:
-    return _make_inline([[{"text": "🗑 حذف و خروج از اکانت", "callback_data": "acct_logout", "style": "danger"}]])
+    return _make_inline([
+        [{"text": "🗑 حذف و خروج از اکانت", "callback_data": "acct_logout", "style": "danger"}],
+        [{"text": "↩️ بازگشت", "callback_data": "nav_home"}],
+    ])
 
 
 def get_logout_confirm_kb() -> dict:
@@ -725,11 +766,22 @@ def get_admin_settings_kb(s: Dict[str, Any]) -> dict:
             b["style"] = "primary"
         return b
 
+    def _timeout_btn(sec: int) -> dict:
+        selected = int(s.get("upload_timeout_sec") or 60) == sec
+        b: Dict[str, Any] = {
+            "text": f"✅ {sec}s" if selected else f"{sec}s",
+            "callback_data": f"adm_set_ul_to:{sec}",
+        }
+        if selected:
+            b["style"] = "primary"
+        return b
+
     return _make_inline([
         [zip_btn],
         [split_btn],
         [_size_btn(20), _size_btn(45), _size_btn(95)],
         [_speed_btn(0), _speed_btn(10), _speed_btn(15), _speed_btn(25)],
+        [_timeout_btn(45), _timeout_btn(60), _timeout_btn(90), _timeout_btn(120)],
         [{"text": pause_label, "callback_data": "adm_toggle_pause", "style": pause_style}],
     ])
 
@@ -806,7 +858,16 @@ def _build_send_confirm_text(file_info: Dict[str, Any]) -> str:
     else:
         lines.append("▫️ پارت‌بندی: خاموش")
 
-    lines.extend(["", "مهلت هر آپلود یا پارت: ۶۰ ثانیه"])
+    g = db.get_global_settings()
+    ul_timeout = int(g.get("upload_timeout_sec") or 60)
+    avg_ul_speed = db.get_avg_upload_speed()
+    eta_sec = db.estimate_upload_seconds(file_size, total_parts, avg_ul_speed, inter_part_delay_sec=5.0)
+    eta_line = f"▫️ تخمین آپلود: ~{db.format_duration_fa(eta_sec)}" if eta_sec > 0 else ""
+
+    footer = [f"▫️ مهلت هر آپلود یا پارت: {db.fa_num(ul_timeout)} ثانیه"]
+    if eta_line:
+        footer.append(eta_line)
+    lines.extend(["", *footer])
     return "\n".join(lines)
 
 
@@ -862,12 +923,14 @@ async def show_admin_settings(chat_id: int, edit_msg_id: Optional[int] = None) -
     pause_text = "⏸ متوقف موقت" if s["uploads_paused"] else "▶️ فعال"
     dl_limit = int(s.get("dl_speed_limit_mbs") or 0)
     dl_limit_text = "نامحدود" if dl_limit == 0 else f"<i>{dl_limit}MB/s</i>"
+    ul_timeout = int(s.get("upload_timeout_sec") or 60)
     text = (
         "⚙️ <b>تنظیمات سیستم</b>\n\n"
         f"▫️ فشرده‌سازی ZIP: {'روشن' if s['zip_enabled'] else 'خاموش'}\n"
         f"▫️ پارت‌بندی (زیر 99MB): {'روشن' if s['split_enabled'] else 'خاموش'}\n"
         f"▫️ اندازه‌ی پارت: <i>{s['split_part_mb']}MB</i>\n"
         f"▫️ سقف سرعت دانلود: {dl_limit_text}\n"
+        f"▫️ مهلت آپلود هر پارت: <i>{ul_timeout}s</i>\n"
         f"▫️ وضعیت صف: {pause_text}\n\n"
         "فایل‌های بالای 99MB همیشه پارت‌بندی می‌شوند."
     )
@@ -967,9 +1030,14 @@ def _format_my_file_view(task: Optional[Dict[str, Any]], has_session: Optional[b
         if has_session is False:
             sess_line = "\n🔐 اکانت روبیکا متصل نیست؛ از «👤 مدیریت اکانت» وارد شوید."
         return (
-            "📋 <b>فایل من</b>\n\n"
+            "📁 <b>فایل من</b>\n\n"
             f"الان فایلی از شما روی سرور نیست.{queue_line}{sess_line}"
-        ), _make_inline([[{"text": "🔄 به‌روزرسانی", "callback_data": "myfiles_refresh"}]])
+        ), _make_inline([
+            [
+                {"text": "🔄 به‌روزرسانی", "callback_data": "myfiles_refresh"},
+                {"text": "↩️ بازگشت", "callback_data": "nav_home"},
+            ]
+        ])
 
     tid = task["id"]
     nm = task.get("stored_name") or task.get("file_name") or "file"
@@ -998,8 +1066,11 @@ def _format_my_file_view(task: Optional[Dict[str, Any]], has_session: Optional[b
         ])
 
     if task.get("cancel_requested") and st in ("downloading", "uploading"):
-        lines.append("🛑 در حال توقف...")
-        rows = [[{"text": "🔄 به‌روزرسانی", "callback_data": "myfiles_refresh"}]]
+        lines.append("▫️ در حال توقف...")
+        rows = [[
+            {"text": "🔄 به‌روزرسانی", "callback_data": "myfiles_refresh"},
+            {"text": "↩️ بازگشت", "callback_data": "nav_home"},
+        ]]
     elif st == "failed_upload":
         next_part = db.first_unfinished_part(p_state, total_parts) or 1
         retry_label = f"🔁 تلاش مجدد پارت {db.fa_num(next_part)}" if total_parts > 1 else "🔁 تلاش مجدد"
@@ -1008,12 +1079,18 @@ def _format_my_file_view(task: Optional[Dict[str, Any]], has_session: Optional[b
                 {"text": retry_label, "callback_data": f"retry_task:{tid}", "style": "success"},
                 {"text": "🗑 حذف فایل", "callback_data": f"delete_task:{tid}", "style": "danger"},
             ],
-            [{"text": "🔄 به‌روزرسانی", "callback_data": "myfiles_refresh"}],
+            [
+                {"text": "🔄 به‌روزرسانی", "callback_data": "myfiles_refresh"},
+                {"text": "↩️ بازگشت", "callback_data": "nav_home"},
+            ],
         ]
     else:
         rows = [
             [{"text": "🛑 لغو و حذف فایل", "callback_data": f"cancel_task:{tid}", "style": "danger"}],
-            [{"text": "🔄 به‌روزرسانی", "callback_data": "myfiles_refresh"}],
+            [
+                {"text": "🔄 به‌روزرسانی", "callback_data": "myfiles_refresh"},
+                {"text": "↩️ بازگشت", "callback_data": "nav_home"},
+            ],
         ]
     return "\n".join(lines), _make_inline(rows)
 
@@ -1559,25 +1636,17 @@ async def progress_display_task(
         interval = now - last_sample_time
         speed = 0.0
         if interval >= 0.5:
-            speed = (current - last_bytes) / interval
+            inst_speed = max((current - last_bytes) / interval, 0.0)
+            elapsed_total = max(now - start_time, 0.1)
+            avg_speed = current / elapsed_total
+            speed = (inst_speed * 0.65 + avg_speed * 0.35) if current > 0 else inst_speed
             last_bytes = current
             last_sample_time = now
 
         percent = min((current / total) * 100.0, 100.0)
         if speed > 0 and current < total:
-            actual_remaining = (total - current) / speed
-            if first_calc:
-                smooth_remaining = actual_remaining
-                first_calc = False
-                last_wall_tick = now
-            else:
-                wall_elapsed = now - last_wall_tick
-                last_wall_tick = now
-                smooth_remaining = max(smooth_remaining - wall_elapsed, 0.0)
-                diff = actual_remaining - smooth_remaining
-                if abs(diff) > max(smooth_remaining * 0.10, 10.0):
-                    smooth_remaining = smooth_remaining + diff * 0.30
-            time_str = db.format_duration_fa(smooth_remaining)
+            remaining_bytes = max(total - current, 0)
+            time_str = db.format_duration_fa(remaining_bytes / speed)
         elif percent >= 100.0:
             time_str = "پایان"
         else:
@@ -2440,14 +2509,12 @@ async def start_handler(event: events.NewMessage.Event):
             await bot_api_send(event.chat_id, "🚫 دسترسی شما به این ربات مسدود شده است.")
             return
 
-        text = (
-            "درود 👋\n\n"
-            "فایل‌های خود را مستقیم به سیو مسیج روبیکا منتقل کنید.\n"
-            "▫️ از «👤 مدیریت اکانت» وارد اکانت روبیکا شوید.\n"
-            "▫️ فایل را بفرستید تا دانلود و ارسال شود.\n\n"
-            "فایل‌های بالای 99MB خودکار پارت‌بندی می‌شوند."
+        await bot_api_send(event.chat_id, "🏠", reply_markup=_remove_reply_kb())
+        await bot_api_send(
+            event.chat_id,
+            _main_menu_text(),
+            reply_markup=get_main_keyboard(is_admin_user(user_id)),
         )
-        await bot_api_send(event.chat_id, text, reply_markup=get_main_keyboard(is_admin_user(user_id)))
     except Exception as e:
         print(f"[start_handler] Error for {user_id}: {e}", flush=True)
         await bot_api_send(event.chat_id, "⚠️ خطایی در اجرای دستور رخ داد. لطفاً دوباره /start را بزنید.")
@@ -2707,8 +2774,10 @@ async def text_handler(event: events.NewMessage.Event):
             await show_admin_settings(event.chat_id)
             return
         if text in ("🔙 بازگشت", "بازگشت"):
+            await bot_api_send(event.chat_id, "🏠", reply_markup=_remove_reply_kb())
             await bot_api_send(
-                event.chat_id, "↩️ به منوی اصلی برگشتید.",
+                event.chat_id,
+                _main_menu_text(),
                 reply_markup=get_main_keyboard(True),
             )
             return
@@ -2781,6 +2850,40 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
     message = await event.get_message()
     if not message:
         await _ans("پیام دیگر در دسترس نیست.", alert=True)
+        return
+
+    # ─── Main inline navigation (in-place edit) ───
+    if data == "nav_home":
+        await _ans()
+        await _abort_login_if_active(user_id)
+        await bot_api_edit(
+            event.chat_id,
+            message.id,
+            _main_menu_text(),
+            reply_markup=get_main_keyboard(is_admin),
+        )
+        return
+
+    if data == "nav_account":
+        await _ans()
+        await _abort_login_if_active(user_id)
+        await show_account_management(event.chat_id, user_id, edit_msg_id=message.id)
+        return
+
+    if data == "nav_myfiles":
+        await _ans()
+        await _abort_login_if_active(user_id)
+        await show_my_files(event.chat_id, user_id, edit_msg_id=message.id)
+        return
+
+    if data == "nav_admin":
+        if not is_admin:
+            await _ans("دسترسی ندارید.", alert=True)
+            return
+        await _ans()
+        await _abort_login_if_active(user_id)
+        await bot_api_delete(event.chat_id, message.id)
+        await show_admin_panel(event.chat_id)
         return
 
     # ─── Informational alerts ───
@@ -3113,6 +3216,23 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         db.set_global_setting("global_dl_speed_limit_mbs", str(mbs))
         _dl_flood_guard._limit_checked_at = 0.0
         await _ans("نامحدود شد" if mbs == 0 else f"سقف سرعت روی {mbs}MB/s تنظیم شد")
+        await show_admin_settings(event.chat_id, edit_msg_id=message.id)
+        return
+
+    if data.startswith("adm_set_ul_to:"):
+        if not is_admin:
+            await _ans("دسترسی ندارید.", alert=True)
+            return
+        try:
+            sec = int(data.split(":", 1)[1])
+        except Exception:
+            await _ans("مقدار نامعتبر است.", alert=True)
+            return
+        if sec not in (45, 60, 90, 120):
+            await _ans("مقدار نامعتبر است.", alert=True)
+            return
+        db.set_global_setting("global_upload_timeout_sec", str(sec))
+        await _ans(f"مهلت آپلود روی {sec}s تنظیم شد")
         await show_admin_settings(event.chat_id, edit_msg_id=message.id)
         return
 

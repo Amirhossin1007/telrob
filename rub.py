@@ -47,7 +47,7 @@ COPY_BUF_SIZE = 4 * 1024 * 1024
 PART_UPLOAD_TIMEOUT_SEC = 60
 INTER_PART_DELAY_SEC = 5.0
 MAX_UPLOAD_RESETS = 1
-AUTO_PART_RETRIES = 1
+AUTO_PART_RETRIES = 3
 AUTO_RETRY_COOLDOWN_SEC = 4.0
 
 _http = requests.Session()
@@ -105,7 +105,7 @@ def _remove_session_files(session_name: str) -> None:
 
 # ─── Error classification ────────────────────────────────────────────────────
 
-def _classify_error(error_str: str) -> Tuple[str, str, bool]:
+def _classify_error(error_str: str, timeout_sec: int = PART_UPLOAD_TIMEOUT_SEC) -> Tuple[str, str, bool]:
     low = (error_str or "").lower()
 
     if any(k in low for k in ("not_registered", "invalid_auth", "unregistered", "authkey", "auth_not_found", "no session")):
@@ -139,7 +139,7 @@ def _classify_error(error_str: str) -> Tuple[str, str, bool]:
     if "timeout" in low or "timed out" in low:
         return (
             "timeout",
-            f"آپلود بیش از {db.fa_num(PART_UPLOAD_TIMEOUT_SEC)} ثانیه طول کشید و متوقف شد.",
+            f"آپلود بیش از {db.fa_num(timeout_sec)} ثانیه طول کشید و متوقف شد.",
             True,
         )
 
@@ -291,7 +291,7 @@ def _tg_api_send(chat_id: int, text: str, reply_markup: Optional[dict] = None) -
 
 # ─── Rubpy upload patch (rubpy==7.3.5, tuned for 60s hard timeout) ──────────
 
-def _patch_rubpy_upload(rub_client) -> None:
+def _patch_rubpy_upload(rub_client, timeout_sec: int = PART_UPLOAD_TIMEOUT_SEC) -> None:
     async def _patched_upload_file(
         self,
         file,
@@ -371,7 +371,7 @@ def _patch_rubpy_upload(rub_client) -> None:
 
             if upload_result and upload_result.get("status") == "ERROR_TRY_AGAIN":
                 resets += 1
-                remaining_budget = PART_UPLOAD_TIMEOUT_SEC - (time.monotonic() - upload_started)
+                remaining_budget = timeout_sec - (time.monotonic() - upload_started)
                 print(
                     f"[Upload] ERROR_TRY_AGAIN at chunk {index + 1}/{total_parts} "
                     f"(reset {resets}/{MAX_UPLOAD_RESETS}, budget={remaining_budget:.1f}s)",
@@ -408,7 +408,12 @@ def _patch_rubpy_upload(rub_client) -> None:
     rub_client.connection.upload_file = types.MethodType(_patched_upload_file, rub_client.connection)
 
 
-def send_file_to_rubika(file_path: str, caption: str, session_name: str) -> float:
+def send_file_to_rubika(
+    file_path: str,
+    caption: str,
+    session_name: str,
+    timeout_sec: int = PART_UPLOAD_TIMEOUT_SEC,
+) -> float:
     if not _session_exists(session_name):
         raise RuntimeError("No session found for user.")
     if not os.path.exists(file_path):
@@ -420,9 +425,9 @@ def send_file_to_rubika(file_path: str, caption: str, session_name: str) -> floa
     rub = RubikaClient(name=session_name, timeout=25)
     try:
         rub.start()
-        _patch_rubpy_upload(rub)
+        _patch_rubpy_upload(rub, timeout_sec=timeout_sec)
         print(
-            f"[Upload] rub.start OK | sending {os.path.basename(file_path)} | size={db.format_size(file_size)} | timeout={PART_UPLOAD_TIMEOUT_SEC}s",
+            f"[Upload] rub.start OK | sending {os.path.basename(file_path)} | size={db.format_size(file_size)} | timeout={timeout_sec}s",
             flush=True,
         )
         t_upload = time.time()
@@ -438,9 +443,9 @@ def send_file_to_rubika(file_path: str, caption: str, session_name: str) -> floa
             pass
 
 
-def _upload_worker_proc(file_path: str, caption: str, session_name: str, conn) -> None:
+def _upload_worker_proc(file_path: str, caption: str, session_name: str, timeout_sec: int, conn) -> None:
     try:
-        upload_seconds = send_file_to_rubika(file_path, caption, session_name)
+        upload_seconds = send_file_to_rubika(file_path, caption, session_name, timeout_sec=timeout_sec)
         conn.send(("ok", upload_seconds))
     except Exception as e:
         conn.send(("err", str(e)))
@@ -530,9 +535,11 @@ def _format_upload_text(
     elapsed_sec: float,
     original_size: int = 0,
     zip_enabled: bool = False,
+    timeout_sec: int = PART_UPLOAD_TIMEOUT_SEC,
+    eta_sec: float = 0.0,
 ) -> str:
     lines = [
-        "☁️ <b>در حال آپلود به روبیکا</b>",
+        "⬆️ <b>در حال آپلود به روبیکا</b>",
         "",
         f"▫️ کد: <code>#{task_id}</code>",
         f"▫️ فایل: <code>{db.escape_html(display_name)}</code>",
@@ -548,8 +555,10 @@ def _format_upload_text(
         lines.append(f"▫️ حجم: <i>{db.format_size_with_compression(total_size, original_size, zip_enabled)}</i>")
     lines.extend([
         "",
-        f"▫️ زمان: {db.format_duration_fa(elapsed_sec)} از {db.fa_num(PART_UPLOAD_TIMEOUT_SEC)} ثانیه",
+        f"▫️ زمان: {db.format_duration_fa(elapsed_sec)} از {db.fa_num(timeout_sec)} ثانیه",
     ])
+    if eta_sec > 0:
+        lines.append(f"▫️ تخمین کل باقی‌مانده: ~{db.format_duration_fa(eta_sec)}")
     return "\n".join(lines)
 
 
@@ -594,11 +603,13 @@ def _send_one_part_with_timeout(
     parts_state: Dict[str, str],
     original_size: int = 0,
     zip_enabled: bool = False,
+    timeout_sec: int = PART_UPLOAD_TIMEOUT_SEC,
+    eta_total_sec: float = 0.0,
 ) -> float:
     parent_conn, child_conn = multiprocessing.Pipe(duplex=False)
     p = multiprocessing.Process(
         target=_upload_worker_proc,
-        args=(upload_path, caption, session_name, child_conn),
+        args=(upload_path, caption, session_name, timeout_sec, child_conn),
         daemon=True,
     )
     start_time = time.time()
@@ -633,15 +644,17 @@ def _send_one_part_with_timeout(
                 raise RuntimeError(f"Upload subprocess exited unexpectedly (exitcode={p.exitcode}).")
 
             elapsed = time.time() - start_time
-            if elapsed >= PART_UPLOAD_TIMEOUT_SEC:
+            if elapsed >= timeout_sec:
                 _stop_process_gracefully(p)
-                raise _UploadTimeout(f"Upload timeout exceeded ({PART_UPLOAD_TIMEOUT_SEC}s).")
+                raise _UploadTimeout(f"Upload timeout exceeded ({timeout_sec}s).")
 
             if chat_id and status_msg_id and (time.time() - last_edit_time >= 2.0):
+                rem_eta = max(eta_total_sec - elapsed, 1.0) if eta_total_sec > 0 else 0.0
                 text = _format_upload_text(
                     task_id, display_name, part_index, total_parts,
                     part_size, total_size, parts_state, elapsed,
                     original_size=original_size, zip_enabled=zip_enabled,
+                    timeout_sec=timeout_sec, eta_sec=rem_eta,
                 )
                 _tg_api_edit(chat_id, status_msg_id, text, reply_markup=_inline_cancel_markup(task_id))
                 last_edit_time = time.time()
@@ -685,6 +698,12 @@ def process_task(task: Dict[str, Any]) -> None:
     active_part = 0
     total_parts = db_total_parts
     parts_state = db.make_initial_parts_state(1)
+    upload_timeout_sec = PART_UPLOAD_TIMEOUT_SEC
+    try:
+        upload_timeout_sec = int(db.get_global_settings().get("upload_timeout_sec") or PART_UPLOAD_TIMEOUT_SEC)
+    except Exception:
+        pass
+    avg_hist_speed = db.get_avg_upload_speed()
 
     try:
         if db.is_cancel_requested(task_id):
@@ -832,6 +851,21 @@ def process_task(task: Dict[str, Any]) -> None:
                         flush=True,
                     )
 
+                rem_parts = max(total_parts - db.count_parts_state(parts_state, total_parts)[0], 1)
+                rem_bytes = max(
+                    sum(
+                        min(slice_bytes, max(file_size - (i - 1) * slice_bytes, 0))
+                        for i in range(1, total_parts + 1)
+                        if parts_state.get(str(i), "pending") != "done"
+                    )
+                    if (total_parts > 1 and slice_bytes > 0)
+                    else file_size,
+                    0,
+                )
+                eta_total = db.estimate_upload_seconds(
+                    rem_bytes, rem_parts, avg_hist_speed, inter_part_delay_sec=INTER_PART_DELAY_SEC
+                )
+
                 if chat_id and status_msg_id:
                     _tg_api_edit(
                         chat_id,
@@ -840,6 +874,7 @@ def process_task(task: Dict[str, Any]) -> None:
                             task_id, part_display_name, part_idx, total_parts,
                             part_size, file_size, parts_state, 0.0,
                             original_size=original_size, zip_enabled=zip_enabled_flag,
+                            timeout_sec=upload_timeout_sec, eta_sec=eta_total,
                         ),
                         reply_markup=_inline_cancel_markup(task_id),
                     )
@@ -862,20 +897,23 @@ def process_task(task: Dict[str, Any]) -> None:
                             parts_state=parts_state,
                             original_size=original_size,
                             zip_enabled=zip_enabled_flag,
+                            timeout_sec=upload_timeout_sec,
+                            eta_total_sec=eta_total,
                         )
                         break
                     except (_WorkerShutdown, _UploadCancelled):
                         raise
                     except Exception as part_err:
-                        err_code, _, err_retryable = _classify_error(str(part_err))
+                        err_code, _, err_retryable = _classify_error(str(part_err), timeout_sec=upload_timeout_sec)
                         if (
                             part_attempt < AUTO_PART_RETRIES
                             and err_retryable
                             and err_code in ("timeout", "network_error", "server_error", "rate_limit")
                         ):
+                            retry_num = part_attempt + 1
                             print(
                                 f"[Task #{task_id}] P{part_idx}/{total_parts} hit {err_code}; "
-                                f"auto-retrying in {AUTO_RETRY_COOLDOWN_SEC}s...",
+                                f"auto-retry {retry_num}/{AUTO_PART_RETRIES} in {AUTO_RETRY_COOLDOWN_SEC}s...",
                                 flush=True,
                             )
                             if chat_id and status_msg_id:
@@ -883,7 +921,7 @@ def process_task(task: Dict[str, Any]) -> None:
                                     chat_id,
                                     status_msg_id,
                                     (
-                                        f"🔁 <b>تلاش خودکار مجدد پارت {db.fa_num(part_idx)}</b>\n\n"
+                                        f"🔁 <b>تلاش خودکار مجدد ({db.fa_num(retry_num)} از {db.fa_num(AUTO_PART_RETRIES)})</b>\n\n"
                                         f"▫️ کد: <code>#{task_id}</code>\n"
                                         f"▫️ فایل: <code>{db.escape_html(part_display_name)}</code>\n"
                                         f"روبیکا مکث کرد؛ پس از {db.fa_num(int(AUTO_RETRY_COOLDOWN_SEC))} ثانیه دوباره ارسال می‌شود."
@@ -1010,7 +1048,7 @@ def process_task(task: Dict[str, Any]) -> None:
                 )
             return
 
-        code, reason_fa, is_retryable = _classify_error(error_str)
+        code, reason_fa, is_retryable = _classify_error(error_str, timeout_sec=upload_timeout_sec)
         failed_part = active_part or db.first_unfinished_part(parts_state, total_parts) or 1
         print(
             f"[Task #{task_id}] FAILED at P{failed_part}/{total_parts} ({code}): {error_str}",

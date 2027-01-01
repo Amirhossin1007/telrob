@@ -44,6 +44,7 @@ DEFAULT_SETTINGS = {
     "global_split_part_mb": str(DEFAULT_SPLIT_PART_MB),
     "global_uploads_paused": "0",
     "global_dl_speed_limit_mbs": "0",
+    "global_upload_timeout_sec": "60",
 }
 
 
@@ -414,12 +415,17 @@ def get_global_settings() -> Dict[str, Any]:
         dl_limit_mbs = max(int(raw["global_dl_speed_limit_mbs"]), 0)
     except Exception:
         dl_limit_mbs = 0
+    try:
+        ul_timeout = min(max(int(raw["global_upload_timeout_sec"]), 30), 300)
+    except Exception:
+        ul_timeout = 60
     return {
         "zip_enabled": raw["global_zip_enabled"] == "1",
         "split_enabled": raw["global_split_enabled"] == "1",
         "split_part_mb": part_mb,
         "uploads_paused": raw["global_uploads_paused"] == "1",
         "dl_speed_limit_mbs": dl_limit_mbs,
+        "upload_timeout_sec": ul_timeout,
     }
 
 
@@ -434,6 +440,39 @@ def set_global_setting(key: str, value: str) -> None:
             """,
             (key, str(value)),
         )
+
+
+def get_avg_upload_speed() -> float:
+    """Average bytes/sec across successful uploads (0.0 if no history)."""
+    with _ro() as conn:
+        row = conn.execute(
+            """
+            SELECT
+                COALESCE(SUM(file_size), 0) AS total_bytes,
+                COALESCE(SUM(ul_duration), 0) AS total_seconds
+            FROM tasks
+            WHERE status = 'done' AND ul_duration > 0 AND file_size > 0
+            """
+        ).fetchone()
+    if not row:
+        return 0.0
+    total_bytes = float(row["total_bytes"] or 0)
+    total_sec = float(row["total_seconds"] or 0)
+    return (total_bytes / total_sec) if total_sec > 0 else 0.0
+
+
+def estimate_upload_seconds(
+    file_size: int,
+    total_parts: int,
+    avg_speed_bps: float,
+    inter_part_delay_sec: float = 5.0,
+) -> float:
+    if file_size <= 0 or avg_speed_bps <= 0:
+        return 0.0
+    parts = max(int(total_parts or 1), 1)
+    transfer = float(file_size) / float(avg_speed_bps)
+    overhead = (parts * 1.5) + (max(parts - 1, 0) * inter_part_delay_sec)
+    return max(transfer + overhead, 1.0)
 
 
 def are_uploads_paused() -> bool:
