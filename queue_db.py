@@ -36,6 +36,7 @@ SLOT_STATUSES = (
 )
 
 _FA_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+_ASCII_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 
 DEFAULT_SETTINGS = {
     "global_zip_enabled": "1",
@@ -56,6 +57,11 @@ def escape_html(value: Any) -> str:
 def fa_num(value: Any) -> str:
     """Converts ASCII digits to Persian digits."""
     return str(value).translate(_FA_DIGITS)
+
+
+def to_ascii_digits(value: Any) -> str:
+    """Converts Persian and Arabic-Indic digits to ASCII digits."""
+    return str(value or "").translate(_ASCII_DIGITS)
 
 
 def safe_filename(name: str) -> str:

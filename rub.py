@@ -17,6 +17,7 @@ import json
 import logging
 import multiprocessing
 import os
+import shutil
 import signal
 import time
 import types
@@ -105,18 +106,32 @@ def _remove_session_files(session_name: str) -> None:
 def _classify_error(error_str: str) -> Tuple[str, str, bool]:
     low = (error_str or "").lower()
 
-    if any(k in low for k in ("not_registered", "invalid_auth", "unregistered", "authkey", "no session")):
+    if any(k in low for k in ("not_registered", "invalid_auth", "unregistered", "authkey", "auth_not_found", "no session")):
         return (
             "session_invalid",
             "نشست روبیکا دیگر معتبر نیست. فایل ذخیره‌شده هم پاک شد؛ دوباره وارد اکانت شوید.",
             False,
         )
 
-    if "no space left" in low or "enospc" in low:
+    if any(k in low for k in ("no space left", "enospc", "disk full")):
         return (
             "disk_full",
             "فضای خالی سرور برای ساخت پارت موقت کافی نیست. کمی بعد دوباره تلاش کنید.",
             True,
+        )
+
+    if any(k in low for k in ("permission denied", "eacces", "read-only file system")):
+        return (
+            "permission_error",
+            "خطای دسترسی فایل روی سرور رخ داد. این مورد به ادمین گزارش شد.",
+            False,
+        )
+
+    if any(k in low for k in ("badzipfile", "not a zip file", "invalid zip")):
+        return (
+            "zip_error",
+            "ساخت فایل فشرده (ZIP) برای این پارت ناموفق بود.",
+            False,
         )
 
     if "timeout" in low or "timed out" in low:
@@ -126,24 +141,38 @@ def _classify_error(error_str: str) -> Tuple[str, str, bool]:
             True,
         )
 
-    if any(k in low for k in ("too_requests", "flood", "rate limit")):
+    if any(k in low for k in ("too_requests", "flood", "rate limit", "429")):
         return (
             "rate_limit",
             "روبیکا موقتاً درخواست‌ها را محدود کرده است. کمی بعد دوباره تلاش کنید.",
             True,
         )
 
-    if any(k in low for k in ("error_try_again", "server_error", "502", "503", "504", "bad gateway", "text/html")):
+    if any(k in low for k in ("error_try_again", "server_error", "502", "503", "504", "bad gateway", "text/html", "jsondecodeerror", "expecting value")):
         return (
             "server_error",
             "سرور روبیکا خطای موقت داد و پاسخ درست برنگرداند.",
             True,
         )
 
-    if any(k in low for k in ("connection", "clientconnector", "network", "dns", "reset by peer", "eof")):
+    if any(k in low for k in ("connection", "clientconnector", "network", "dns", "reset by peer", "eof", "ssl", "certificate", "broken pipe")):
         return (
             "network_error",
             "ارتباط با سرور روبیکا قطع شد.",
+            True,
+        )
+
+    if any(k in low for k in ("database is locked", "sqlite3.operationalerror")):
+        return (
+            "db_busy",
+            "پایگاه‌داده موقتاً شلوغ بود. دوباره تلاش کنید.",
+            True,
+        )
+
+    if any(k in low for k in ("memoryerror", "out of memory", "cannot allocate memory")):
+        return (
+            "memory_error",
+            "حافظه‌ی سرور موقتاً پر شد. کمی بعد دوباره تلاش کنید.",
             True,
         )
 
@@ -433,6 +462,14 @@ def _build_part_zip(
             f"Empty slice for part {part_index} (start={start}, total_size={total_size}, slice_bytes={slice_bytes})."
         )
     part_zip_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        free_bytes = shutil.disk_usage(part_zip_path.parent).free
+        if free_bytes < remaining + 50 * 1000 * 1000:
+            raise OSError("No space left on device (ENOSPC) for temporary part archive.")
+    except OSError:
+        raise
+    except Exception:
+        pass
     if part_zip_path.exists():
         part_zip_path.unlink(missing_ok=True)
 
@@ -1052,6 +1089,18 @@ def worker_loop() -> None:
                 process_task(task)
             except Exception as e:
                 print(f"[Worker] Unexpected error on task #{task.get('id')}: {e}", flush=True)
+                if ADMIN_USER_ID:
+                    try:
+                        _tg_api_send(
+                            ADMIN_USER_ID,
+                            (
+                                "⚠️ <b>خطای غیرمنتظره در Worker</b>\n"
+                                f"کد: <code>#{task.get('id')}</code>\n"
+                                f"خطا: <code>{db.escape_html(str(e)[:500])}</code>"
+                            ),
+                        )
+                    except Exception:
+                        pass
     finally:
         _cleanup_temp_parts()
         print("[Worker] Stopped.", flush=True)

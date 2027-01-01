@@ -41,10 +41,20 @@ import queue_db as db
 
 load_dotenv()
 
-API_ID = int(os.getenv("API_ID", "0"))
+def _safe_env_int(name: str, default: int = 0) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        raise RuntimeError(f"{name} must be a valid integer in .env.")
+
+
+API_ID = _safe_env_int("API_ID", 0)
 API_HASH = os.getenv("API_HASH", "").strip()
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-ADMIN_USER_ID = int(os.getenv("ADMIN_USER_ID", "0"))
+ADMIN_USER_ID = _safe_env_int("ADMIN_USER_ID", 0)
 
 if not API_ID or not API_HASH or not BOT_TOKEN or not ADMIN_USER_ID:
     raise RuntimeError("API_ID, API_HASH, BOT_TOKEN, or ADMIN_USER_ID is missing in .env.")
@@ -341,10 +351,12 @@ def get_user_rubika_info(user_id: int) -> Optional[Dict[str, Any]]:
 
 
 def normalize_phone(raw: str) -> Optional[str]:
-    s = raw.strip().replace(" ", "").replace("-", "")
+    s = db.to_ascii_digits(raw).strip().replace(" ", "").replace("-", "").replace("(", "").replace(")", "")
     if s.startswith("+"):
         s = s[1:]
-    if not s.isdigit():
+    if s.startswith("00"):
+        s = s[2:]
+    if not s.isascii() or not s.isdigit():
         return None
     if s.startswith("98") and len(s) == 12:
         return s
@@ -2084,9 +2096,9 @@ async def handle_login_otp_input(event) -> None:
     from rubpy.crypto import Crypto
 
     user_id = event.sender_id
-    text = (event.text or "").strip()
+    text = db.to_ascii_digits(event.text or "").strip().replace(" ", "").replace("-", "")
     state = login_state.get(user_id, {})
-    if not text.isdigit() or len(text) != 6:
+    if not text.isascii() or not text.isdigit() or len(text) != 6:
         await bot_api_send(
             event.chat_id,
             "⚠️ کد باید دقیقاً ۶ رقم باشد. دوباره وارد کنید:",
@@ -2209,21 +2221,53 @@ async def start_handler(event: events.NewMessage.Event):
     if event.out:
         return
     user_id = event.sender_id
-    db.touch_user(user_id)
-    await _abort_login_if_active(user_id)
+    try:
+        db.touch_user(user_id)
+        await _abort_login_if_active(user_id)
 
-    if not is_admin_user(user_id) and db.is_user_banned(user_id):
-        await bot_api_send(event.chat_id, "🚫 دسترسی شما به این ربات مسدود شده است.")
+        if not is_admin_user(user_id) and db.is_user_banned(user_id):
+            await bot_api_send(event.chat_id, "🚫 دسترسی شما به این ربات مسدود شده است.")
+            return
+
+        text = (
+            "📦 <b>انتقال فایل از تلگرام به روبیکا</b>\n\n"
+            "فایل‌ها فقط به پیام‌های ذخیره‌شده‌ی اکانت روبیکای خودتان ارسال می‌شوند.\n"
+            "• از «👤 مدیریت اکانت» وارد اکانت روبیکا شوید و فایل بفرستید.\n"
+            "• فایل‌های بالای 99MB خودکار پارت‌بندی می‌شوند تا ارسال شوند.\n"
+            "• از هر کاربر هم‌زمان فقط یک فایل روی سرور می‌ماند و هر آپلود ۶۰ ثانیه مهلت دارد."
+        )
+        await bot_api_send(event.chat_id, text, reply_markup=get_main_keyboard(is_admin_user(user_id)))
+    except Exception as e:
+        print(f"[start_handler] Error for {user_id}: {e}", flush=True)
+        await bot_api_send(event.chat_id, "⚠️ خطایی در اجرای دستور رخ داد. لطفاً دوباره /start را بزنید.")
+        await send_error_report("start_handler", f"user={user_id}", str(e))
+
+
+@client.on(events.NewMessage(func=lambda e: e.is_private and (e.text or "").startswith("/") and (e.text or "").strip() != "/start"))
+async def unknown_command_handler(event: events.NewMessage.Event):
+    if event.out:
         return
-
-    text = (
-        "📦 <b>انتقال فایل از تلگرام به روبیکا</b>\n\n"
-        "فایل‌ها فقط به پیام‌های ذخیره‌شده‌ی اکانت روبیکای خودتان ارسال می‌شوند.\n"
-        "• از «👤 مدیریت اکانت» وارد اکانت روبیکا شوید و فایل بفرستید.\n"
-        "• فایل‌های بالای 99MB خودکار پارت‌بندی می‌شوند تا ارسال شوند.\n"
-        "• از هر کاربر هم‌زمان فقط یک فایل روی سرور می‌ماند و هر آپلود ۶۰ ثانیه مهلت دارد."
-    )
-    await bot_api_send(event.chat_id, text, reply_markup=get_main_keyboard(is_admin_user(user_id)))
+    user_id = event.sender_id
+    try:
+        if not is_admin_user(user_id) and db.is_user_banned(user_id):
+            await bot_api_send(event.chat_id, "🚫 دسترسی شما به این ربات مسدود شده است.")
+            return
+        cmd = (event.text or "").strip().split()[0].lower()
+        if cmd == "/cancel" and user_id in login_state:
+            await _abort_login_if_active(user_id)
+            await bot_api_send(
+                event.chat_id,
+                "🛑 ورود به اکانت لغو شد.",
+                reply_markup=get_main_keyboard(is_admin_user(user_id)),
+            )
+            return
+        await bot_api_send(
+            event.chat_id,
+            "ℹ️ این دستور شناخته شده نیست. از دکمه‌های منوی پایین استفاده کنید یا مستقیم یک فایل بفرستید.",
+            reply_markup=get_main_keyboard(is_admin_user(user_id)),
+        )
+    except Exception as e:
+        print(f"[unknown_command_handler] Error for {user_id}: {e}", flush=True)
 
 
 @client.on(events.NewMessage(func=lambda e: e.is_private and bool(e.contact)))
@@ -2231,24 +2275,34 @@ async def contact_handler(event: events.NewMessage.Event):
     if event.out:
         return
     user_id = event.sender_id
-    if not is_admin_user(user_id) and db.is_user_banned(user_id):
-        return
-    state = login_state.get(user_id, {})
-    if state.get("state") != "phone":
-        return
-    contact = event.message.contact
-    phone = contact.phone_number if contact else ""
-    normalized = normalize_phone(phone) if phone else None
-    if not normalized:
-        await bot_api_send(
-            event.chat_id,
-            "⚠️ شماره‌ی دریافت‌شده معتبر نیست. لطفاً دستی وارد کنید:",
-            reply_markup=get_add_account_kb(),
-        )
-        return
-    login_state[user_id]["phone"] = normalized
-    login_state[user_id]["from_contact"] = True
-    await _proceed_send_otp(event.chat_id, user_id, normalized)
+    try:
+        if not is_admin_user(user_id) and db.is_user_banned(user_id):
+            return
+        state = login_state.get(user_id, {})
+        if state.get("state") != "phone":
+            await bot_api_send(
+                event.chat_id,
+                "ℹ️ برای اتصال اکانت روبیکا، ابتدا از منو «👤 مدیریت اکانت» را بزنید.",
+                reply_markup=get_main_keyboard(is_admin_user(user_id)),
+            )
+            return
+        contact = event.message.contact
+        phone = contact.phone_number if contact else ""
+        normalized = normalize_phone(phone) if phone else None
+        if not normalized:
+            await bot_api_send(
+                event.chat_id,
+                "⚠️ شماره‌ی دریافت‌شده معتبر نیست. لطفاً دستی وارد کنید:",
+                reply_markup=get_add_account_kb(),
+            )
+            return
+        login_state[user_id]["phone"] = normalized
+        login_state[user_id]["from_contact"] = True
+        await _proceed_send_otp(event.chat_id, user_id, normalized)
+    except Exception as e:
+        print(f"[contact_handler] Error for {user_id}: {e}", flush=True)
+        await bot_api_send(event.chat_id, "⚠️ خطایی در پردازش شماره رخ داد. دوباره امتحان کنید.")
+        await send_error_report("contact_handler", f"user={user_id}", str(e))
 
 
 @client.on(events.NewMessage(func=lambda e: e.is_private and bool(e.media) and not bool(e.contact)))
@@ -2267,6 +2321,12 @@ async def media_handler(event: events.NewMessage.Event):
         return
 
     if user_id in login_state:
+        await bot_api_send(
+            event.chat_id,
+            "ℹ️ الان در حال ورود به اکانت روبیکا هستید. برای ارسال فایل، ابتدا ورود را کامل کنید یا «🛑 انصراف» را بزنید.",
+            reply_markup=get_login_cancel_kb(),
+            reply_to_message_id=event.message.id,
+        )
         return
 
     if not user_has_session(user_id):
@@ -2303,6 +2363,13 @@ async def media_handler(event: events.NewMessage.Event):
         g = db.get_global_settings()
         is_zip = Path(media_info["file_name"]).suffix.lower() == ".zip"
         file_size = int(media_info["file_size"] or 0)
+        if file_size <= 0:
+            await bot_api_send(
+                event.chat_id,
+                "⚠️ حجم این فایل نامشخص یا صفر است و قابل انتقال نیست.",
+                reply_to_message_id=event.message.id,
+            )
+            return
         file_info = {
             "media_type": media_info["media_type"],
             "caption": media_info["caption"],
@@ -2353,6 +2420,11 @@ async def media_handler(event: events.NewMessage.Event):
             reply_to_message_id=event.message.id,
         )
     except Exception as e:
+        await bot_api_send(
+            event.chat_id,
+            "⚠️ در پردازش این فایل خطایی رخ داد. لطفاً دوباره امتحان کنید.",
+            reply_to_message_id=event.message.id,
+        )
         await send_error_report("receive_media", f"user={user_id}", str(e))
 
 
@@ -2424,6 +2496,11 @@ async def text_handler(event: events.NewMessage.Event):
             await handle_login_passkey_input(event)
             return
         if st.get("state") == "phone_confirm":
+            await bot_api_send(
+                event.chat_id,
+                "ℹ️ لطفاً از دکمه‌های «✅ تأیید» یا «✏️ ویرایش» بالای همین چت استفاده کنید (یا «🛑 انصراف» را بزنید).",
+                reply_markup=get_login_cancel_kb(),
+            )
             return
 
     await bot_api_send(
@@ -2449,6 +2526,16 @@ async def callback_handler(event: events.CallbackQuery.Event):
                 await event.answer(text or None, alert=alert)
             except Exception:
                 pass
+
+    try:
+        await _handle_callback_inner(event, user_id, data, is_admin, _ans)
+    except Exception as e:
+        print(f"[callback_handler] Unexpected error for user={user_id} data={data}: {e}", flush=True)
+        await _ans("خطای غیرمنتظره‌ای رخ داد. لطفاً دوباره امتحان کنید.", alert=True)
+        await send_error_report("callback_handler", f"user={user_id} data={data[:80]}", str(e))
+
+
+async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int, data: str, is_admin: bool, _ans) -> None:
 
     if not is_admin and db.is_user_banned(user_id):
         await _ans("دسترسی شما مسدود شده است.", alert=True)
