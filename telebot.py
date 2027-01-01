@@ -1068,16 +1068,9 @@ def _build_send_confirm_text(file_info: Dict[str, Any]) -> str:
     split_on = bool(file_info.get("split_enabled", False))
     part_mb = int(file_info.get("split_part_mb") or db.DEFAULT_SPLIT_PART_MB)
 
-    if is_zip:
-        compress_line = "فایل خودش ZIP است"
-    elif zip_on and ext not in ALREADY_COMPRESSED_EXTS:
-        compress_line = "بله (کاهش احتمالی حجم)"
-    elif zip_on:
-        compress_line = "بله (بسته‌بندی ZIP)"
-    else:
-        compress_line = "خیر (ارسال مستقیم)"
-
-    _, total_parts, part_sizes = db.compute_split_plan(file_size, split_on, part_mb)
+    g = db.get_global_settings()
+    force_split_on = bool(g.get("force_split_enabled", True))
+    _, total_parts, part_sizes = db.compute_split_plan(file_size, split_on, part_mb, force_split=force_split_on)
 
     lines = [
         "<b>آماده‌سازی ارسال فایل</b>",
@@ -1090,10 +1083,9 @@ def _build_send_confirm_text(file_info: Dict[str, Any]) -> str:
     if total_parts > 1:
         summary = db.format_part_sizes_summary(part_sizes)
         lines.extend(["", f"▫️ پارت‌ها: {db.fa_num(total_parts)} پارت ({summary})"])
-        if file_size > db.AUTO_SPLIT_THRESHOLD_BYTES and zip_on and not is_zip and ext not in ALREADY_COMPRESSED_EXTS:
+        if force_split_on and file_size > db.AUTO_SPLIT_THRESHOLD_BYTES and zip_on and not is_zip and ext not in ALREADY_COMPRESSED_EXTS:
             lines.append("اگر پس از فشرده‌سازی زیر 99MB شود، یک‌جا ارسال می‌شود.")
 
-    g = db.get_global_settings()
     ul_timeout = int(g.get("upload_timeout_sec") or 60)
     avg_ul_speed = db.get_avg_upload_speed()
     eta_sec = db.estimate_upload_seconds(file_size, total_parts, avg_ul_speed, inter_part_delay_sec=5.0)
@@ -2353,9 +2345,11 @@ async def _run_single_download(task: Dict[str, Any]) -> None:
                     )
                 try:
                     loop = asyncio.get_running_loop()
+                    force_split_on = bool(db.get_global_settings().get("force_split_enabled", True))
                     _, total_parts_est, _ = db.compute_split_plan(
-                        actual_path.stat().st_size, split_enabled, split_part_mb
+                        actual_path.stat().st_size, split_enabled, split_part_mb, force_split=force_split_on
                     )
+                    zip_already_encrypted = bool(safe_mode and total_parts_est <= 1 and zip_password)
                     prepared_path = await loop.run_in_executor(
                         None,
                         _create_zip_sync,
@@ -2363,7 +2357,7 @@ async def _run_single_download(task: Dict[str, Any]) -> None:
                         final_path,
                         db.safe_filename(file_name),
                         task_id,
-                        zip_password if (safe_mode and total_parts_est <= 1) else "",
+                        zip_password if zip_already_encrypted else "",
                     )
                     prepared_name = final_stored_name
                 except InterruptedError:
@@ -2394,12 +2388,34 @@ async def _run_single_download(task: Dict[str, Any]) -> None:
                         )
                     await send_error_report("zip", f"#{task_id} - {raw_stored_name}", str(e))
                     return
+            else:
+                zip_already_encrypted = False
 
             final_size = prepared_path.stat().st_size
             force_split_on = bool(db.get_global_settings().get("force_split_enabled", True))
             slice_bytes, total_parts, _ = db.compute_split_plan(
                 final_size, split_enabled, split_part_mb, force_split=force_split_on
             )
+            # Guard: if compression shrank a multi-part file down to 1 part while safe_mode is ON,
+            # ensure the single uploaded file is actually encrypted!
+            if safe_mode and zip_password and total_parts <= 1 and not zip_already_encrypted:
+                enc_name = f"{Path(prepared_name).stem}_safe.zip"
+                enc_path = DOWNLOAD_DIR / enc_name
+                loop = asyncio.get_running_loop()
+                prepared_path = await loop.run_in_executor(
+                    None,
+                    _create_zip_sync,
+                    prepared_path,
+                    enc_path,
+                    db.safe_filename(prepared_name),
+                    task_id,
+                    zip_password,
+                )
+                prepared_name = enc_name
+                final_size = prepared_path.stat().st_size
+                slice_bytes, total_parts, _ = db.compute_split_plan(
+                    final_size, split_enabled, split_part_mb, force_split=force_split_on
+                )
 
             pos = db.mark_task_queued(
                 task_id=task_id,
@@ -2678,6 +2694,15 @@ async def state_cleanup_task() -> None:
 
             for gid in [k for k, ts in grouped_replied.items() if now - ts > 60]:
                 grouped_replied.pop(gid, None)
+
+            for uid in [k for k, v in edit_state.items() if now - v.get("created_at", now) > STATE_TTL_SECONDS]:
+                edit_state.pop(uid, None)
+
+            for uid in [k for k, v in admin_input_state.items() if now - v.get("created_at", now) > STATE_TTL_SECONDS]:
+                admin_input_state.pop(uid, None)
+
+            for uid in [k for k, v in broadcast_state.items() if now - v.get("created_at", now) > STATE_TTL_SECONDS]:
+                broadcast_state.pop(uid, None)
 
             expired_logins = [
                 uid for uid, st in login_state.items()
@@ -3186,6 +3211,7 @@ async def media_handler(event: events.NewMessage.Event):
             "from_chat_id": event.chat_id,
             "msg_id": event.message.id,
             "mode": bc_mode,
+            "created_at": time.time(),
         }
         await bot_api_send(event.chat_id, "پیش‌نمایش پیام:", reply_markup=get_admin_panel_keyboard())
         await bot_api_copy_or_forward(event.chat_id, event.chat_id, event.message.id, mode=bc_mode)
@@ -3411,7 +3437,7 @@ async def text_handler(event: events.NewMessage.Event):
             if len(title) < 2:
                 await bot_api_send(event.chat_id, "⚠️ اسم کانال باید حداقل ۲ حرف باشد. دوباره بفرستید (یا «انصراف»):")
                 return
-            admin_input_state[user_id] = {"mode": "add_channel_ref", "title": title}
+            admin_input_state[user_id] = {"mode": "add_channel_ref", "title": title, "created_at": time.time()}
             await bot_api_send(
                 event.chat_id,
                 (
@@ -3709,6 +3735,7 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
             "chat_id": event.chat_id,
             "msg_id": original_msg_id,
             "confirm_msg_id": message.id,
+            "created_at": time.time(),
         }
         await _ans()
         await bot_api_send(
@@ -3766,7 +3793,7 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         if not is_admin:
             await _ans("دسترسی ندارید.", alert=True)
             return
-        admin_input_state[user_id] = {"mode": "add_channel_title"}
+        admin_input_state[user_id] = {"mode": "add_channel_title", "created_at": time.time()}
         await _ans()
         await bot_api_send(
             event.chat_id,
@@ -3823,7 +3850,7 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         if not is_admin:
             await _ans("دسترسی ندارید.", alert=True)
             return
-        admin_input_state[user_id] = {"mode": "add_admin"}
+        admin_input_state[user_id] = {"mode": "add_admin", "created_at": time.time()}
         await _ans()
         await bot_api_send(event.chat_id, "➕ آیدی عددی تلگرام ادمین جدید را بفرستید (یا «انصراف»):", reply_markup=get_login_cancel_kb())
         return
@@ -3853,7 +3880,7 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
             await _ans("یک ارسال همگانی در حال اجراست.", alert=True)
             return
         bc_mode = "forward" if data.endswith(":forward") else "copy"
-        admin_input_state[user_id] = {"mode": "broadcast_msg", "bc_mode": bc_mode}
+        admin_input_state[user_id] = {"mode": "broadcast_msg", "bc_mode": bc_mode, "created_at": time.time()}
         await _ans()
         label = "فوروارد" if bc_mode == "forward" else "پیام"
         await bot_api_send(
@@ -4113,6 +4140,7 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
             "chat_id": event.chat_id,
             "msg_id": original_msg_id,
             "confirm_msg_id": message.id,
+            "created_at": time.time(),
         }
         await _ans()
         await bot_api_send(

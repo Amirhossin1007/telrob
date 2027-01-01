@@ -652,6 +652,7 @@ def get_user_daily_used_bytes(user_id: int, window_seconds: int = 86400) -> int:
             FROM tasks
             WHERE user_id = ?
               AND created_at >= ?
+              AND cancel_requested = 0
               AND status IN ('waiting_download', 'downloading', 'queued', 'uploading', 'done')
             """,
             (int(user_id), cutoff),
