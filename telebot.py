@@ -1105,7 +1105,7 @@ def _build_send_confirm_text(file_info: Dict[str, Any]) -> str:
 
     if total_parts > 1:
         summary = db.format_part_sizes_summary(part_sizes)
-        lines.extend(["", f"▫️ پارت‌ها: {db.fa_num(total_parts)} پارت ({summary})"])
+        lines.extend(["", f"▫️ پارت‌ها: {db.fa_num(total_parts)} پارت\n{summary}"])
         if force_split_on and file_size > db.AUTO_SPLIT_THRESHOLD_BYTES and zip_on and not is_zip and ext not in ALREADY_COMPRESSED_EXTS:
             lines.append("اگر پس از فشرده‌سازی زیر 99MB شود، یک‌جا ارسال می‌شود.")
 
@@ -2141,7 +2141,7 @@ def _format_queued_text(
             c = min(slice_bytes, rem)
             sizes.append(c)
             rem -= c
-        lines.extend(["", f"▫️ پارت‌ها: {db.fa_num(total_parts)} ({db.format_part_sizes_summary(sizes)})"])
+        lines.extend(["", f"▫️ پارت‌ها: {db.fa_num(total_parts)} پارت\n{db.format_part_sizes_summary(sizes)}"])
         done_cnt, _, _ = db.count_parts_state(parts_state, total_parts)
         if done_cnt > 0:
             lines.append(f"▫️ وضعیت: {db.format_parts_strip(parts_state, total_parts)}")
@@ -4281,7 +4281,7 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
             ),
             reply_markup=_make_inline([
                 [
-                    {"text": "🎲 رمز تصادفی", "callback_data": f"safe_pw_auto:{original_msg_id}", "style": "primary"},
+                    {"text": "🎲 رمز تصادفی", "callback_data": f"safe_pw_auto:{original_msg_id}"},
                     {"text": "✍️ رمز دستی", "callback_data": f"safe_pw_manual:{original_msg_id}"},
                 ],
                 [{"text": "↩️ بازگشت", "callback_data": f"safe_pw_back:{original_msg_id}"}],
