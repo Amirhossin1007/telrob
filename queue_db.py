@@ -336,7 +336,10 @@ def init_db() -> None:
                 split_part_mb INTEGER NOT NULL DEFAULT 95,
                 rubika_name   TEXT,
                 rubika_phone  TEXT,
-                is_banned     INTEGER NOT NULL DEFAULT 0
+                tg_name       TEXT,
+                tg_username   TEXT,
+                is_banned     INTEGER NOT NULL DEFAULT 0,
+                is_vip        INTEGER NOT NULL DEFAULT 0
             )
         """)
         conn.execute("""
@@ -387,7 +390,10 @@ def init_db() -> None:
         _ensure_column(conn, "users", "split_part_mb", "INTEGER NOT NULL DEFAULT 95")
         _ensure_column(conn, "users", "rubika_name", "TEXT")
         _ensure_column(conn, "users", "rubika_phone", "TEXT")
+        _ensure_column(conn, "users", "tg_name", "TEXT")
+        _ensure_column(conn, "users", "tg_username", "TEXT")
         _ensure_column(conn, "users", "is_banned", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(conn, "users", "is_vip", "INTEGER NOT NULL DEFAULT 0")
 
         _ensure_column(conn, "tasks", "zip_enabled", "INTEGER NOT NULL DEFAULT 1")
         _ensure_column(conn, "tasks", "split_enabled", "INTEGER NOT NULL DEFAULT 0")
@@ -650,16 +656,42 @@ def get_broadcast_user_ids() -> List[int]:
     return [int(r["user_id"]) for r in rows]
 
 
-def touch_user(user_id: int) -> None:
+def touch_user(user_id: int, tg_name: Optional[str] = None, tg_username: Optional[str] = None) -> None:
+    now = time.time()
+    clean_name = (tg_name or "").strip()[:120] if tg_name is not None else None
+    clean_user = (tg_username or "").strip().lstrip("@")[:64] if tg_username is not None else None
+    with _tx() as conn:
+        conn.execute(
+            """
+            INSERT INTO users(user_id, first_seen, last_seen, tg_name, tg_username)
+            VALUES(?, ?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                last_seen = excluded.last_seen,
+                tg_name = COALESCE(NULLIF(excluded.tg_name, ''), users.tg_name),
+                tg_username = COALESCE(NULLIF(excluded.tg_username, ''), users.tg_username)
+            """,
+            (int(user_id), now, now, clean_name, clean_user),
+        )
+
+
+def is_user_vip(user_id: int) -> bool:
+    with _ro() as conn:
+        row = conn.execute("SELECT is_vip FROM users WHERE user_id = ?", (int(user_id),)).fetchone()
+    return bool(row and row["is_vip"])
+
+
+def set_user_vip(user_id: int, vip: bool) -> None:
     now = time.time()
     with _tx() as conn:
         conn.execute(
             """
-            INSERT INTO users(user_id, first_seen, last_seen)
-            VALUES(?, ?, ?)
-            ON CONFLICT(user_id) DO UPDATE SET last_seen = excluded.last_seen
+            INSERT INTO users(user_id, first_seen, last_seen, is_vip)
+            VALUES(?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                last_seen = excluded.last_seen,
+                is_vip = excluded.is_vip
             """,
-            (int(user_id), now, now),
+            (int(user_id), now, now, 1 if vip else 0),
         )
 
 
@@ -721,7 +753,10 @@ def get_users_page(page: int = 0, page_size: int = 8) -> Tuple[List[Dict[str, An
                 u.user_id,
                 u.rubika_name,
                 u.rubika_phone,
+                u.tg_name,
+                u.tg_username,
                 u.is_banned,
+                u.is_vip,
                 u.last_seen,
                 SUM(CASE WHEN t.status = 'done' THEN 1 ELSE 0 END) AS done_cnt,
                 SUM(CASE WHEN t.status IN ('failed_upload', 'failed_final', 'failed') THEN 1 ELSE 0 END) AS failed_cnt,
@@ -762,7 +797,10 @@ def get_user_detail(user_id: int) -> Optional[Dict[str, Any]]:
                 u.last_seen,
                 u.rubika_name,
                 u.rubika_phone,
+                u.tg_name,
+                u.tg_username,
                 u.is_banned,
+                u.is_vip,
                 COUNT(t.id) AS total_tasks,
                 SUM(CASE WHEN t.status = 'done' THEN 1 ELSE 0 END) AS done_cnt,
                 SUM(CASE WHEN t.status IN ('failed_upload', 'failed_final', 'failed') THEN 1 ELSE 0 END) AS failed_cnt,
@@ -1773,6 +1811,7 @@ def get_simple_stats() -> Dict[str, Any]:
     with _ro() as conn:
         total_users = int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0])
         banned_users = int(conn.execute("SELECT COUNT(*) FROM users WHERE is_banned = 1").fetchone()[0])
+        vip_users = int(conn.execute("SELECT COUNT(*) FROM users WHERE is_vip = 1").fetchone()[0])
         active_24h = int(
             conn.execute("SELECT COUNT(*) FROM users WHERE last_seen >= ?", (cutoff_24h,)).fetchone()[0]
         )
@@ -1843,6 +1882,7 @@ def get_simple_stats() -> Dict[str, Any]:
     return {
         "total_users": total_users,
         "banned_users": banned_users,
+        "vip_users": vip_users,
         "active_24h": active_24h,
         "done": done_cnt,
         "failed": failed_cnt,

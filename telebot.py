@@ -722,6 +722,18 @@ def _create_zip_sync(
     return zip_path
 
 
+async def _touch_event_user(event) -> None:
+    try:
+        sender = await event.get_sender()
+        first = (getattr(sender, "first_name", None) or "").strip()
+        last = (getattr(sender, "last_name", None) or "").strip()
+        tg_name = f"{first} {last}".strip() or None
+        tg_username = getattr(sender, "username", None)
+        db.touch_user(event.sender_id, tg_name=tg_name, tg_username=tg_username)
+    except Exception:
+        db.touch_user(event.sender_id)
+
+
 def is_admin_user(user_id: int) -> bool:
     uid = int(user_id)
     if uid in ENV_ADMIN_IDS:
@@ -1028,8 +1040,7 @@ def get_admin_settings_kb(s: Dict[str, Any], section: str = "main") -> dict:
         return _make_inline([
             [_max_file_btn(0), _max_file_btn(100), _max_file_btn(500), _max_file_btn(1000)],
             [{"text": "✍️ سقف حجم دلخواه (MB)", "callback_data": "adm_manual_max_file"}],
-            [_quota_btn(0), _quota_btn(500), _quota_btn(1000), _quota_btn(3000)],
-            [{"text": "✍️ سهمیه‌ی دلخواه (MB)", "callback_data": "adm_manual_quota"}],
+            [_quota_btn(0), {"text": "✍️ سهمیه‌ی دلخواه (MB)", "callback_data": "adm_manual_quota"}],
             [{"text": "↩️ بازگشت به تنظیمات", "callback_data": "adm_set_sec:main"}],
         ])
 
@@ -1629,16 +1640,18 @@ async def show_admin_users(chat_id: int, page: int = 0, edit_msg_id: Optional[in
             uid = int(u["user_id"])
             has_sess = user_has_session(uid)
             is_banned = bool(u.get("is_banned"))
+            is_vip = bool(u.get("is_vip"))
             active_badge = " 📦" if int(u.get("active_cnt") or 0) > 0 else ""
-            name = (u.get("rubika_name") or "").strip()
+            vip_badge = " ⭐️" if is_vip else ""
+            name = (u.get("tg_name") or u.get("rubika_name") or "").strip()
             short_name = (name[:14] + "…") if len(name) > 15 else name
             label_main = f"{short_name} ({uid})" if short_name else f"{uid}"
             if is_banned:
-                rows.append([{"text": f"🚫 {label_main}{active_badge}", "callback_data": f"adm_user:{uid}:{page}", "style": "danger"}])
+                rows.append([{"text": f"🚫 {label_main}{vip_badge}{active_badge}", "callback_data": f"adm_user:{uid}:{page}", "style": "danger"}])
             elif has_sess:
-                rows.append([{"text": f"🟢 {label_main}{active_badge}", "callback_data": f"adm_user:{uid}:{page}", "style": "success"}])
+                rows.append([{"text": f"🟢 {label_main}{vip_badge}{active_badge}", "callback_data": f"adm_user:{uid}:{page}", "style": "success"}])
             else:
-                rows.append([{"text": f"⚪️ {label_main}{active_badge}", "callback_data": f"adm_user:{uid}:{page}"}])
+                rows.append([{"text": f"⚪️ {label_main}{vip_badge}{active_badge}", "callback_data": f"adm_user:{uid}:{page}"}])
 
         nav = []
         if page > 0:
@@ -1673,23 +1686,39 @@ async def show_admin_user_detail(
 
     has_sess = user_has_session(target_uid)
     is_banned = bool(u.get("is_banned"))
+    is_vip = bool(u.get("is_vip"))
+    tg_name = db.escape_html((u.get("tg_name") or "").strip())
+    tg_username = db.escape_html((u.get("tg_username") or "").strip().lstrip("@"))
     name = db.escape_html((u.get("rubika_name") or "").strip())
     phone = db.escape_html((u.get("rubika_phone") or "").strip())
     sess_line = "متصل" if has_sess else "قطع"
-    ban_line = "مسدود" if is_banned else "عادی"
+    if is_banned:
+        access_line = "🚫 مسدود"
+    elif is_vip:
+        access_line = "⭐️ ویژه (بدون محدودیت)"
+    else:
+        access_line = "عادی"
 
     lines = [
         "👤 <b>جزئیات کاربر</b>",
         "",
-        f"▫️ شناسه تلگرام: <code>{target_uid}</code>",
+        "<b>تلگرام</b>",
+        f"▫️ شناسه: <code>{target_uid}</code>",
     ]
+    if tg_name:
+        lines.append(f"▫️ نام: {tg_name}")
+    if tg_username:
+        lines.append(f"▫️ نام کاربری: @{tg_username}")
+
+    lines.extend(["", "<b>روبیکا</b>", f"▫️ نشست: {sess_line}"])
     if name:
-        lines.append(f"▫️ نام روبیکا: {name}")
+        lines.append(f"▫️ نام: {name}")
     if phone:
         lines.append(f"▫️ شماره: <code>{phone}</code>")
+
     lines.extend([
-        f"▫️ نشست روبیکا: {sess_line}",
-        f"▫️ وضعیت دسترسی: {ban_line}",
+        "",
+        f"▫️ دسترسی: {access_line}",
         f"▫️ اولین ورود: {db.format_relative_fa(u.get('first_seen'))}",
         f"▫️ آخرین فعالیت: {db.format_relative_fa(u.get('last_seen'))}",
         "",
@@ -1701,7 +1730,9 @@ async def show_admin_user_detail(
         lines.append(f"▫️ حجم کل آپلود: {db.format_size(u['bytes_ul'])}{spd_note}")
     used_24h = int(u.get("used_24h_bytes") or 0)
     quota_mb = int(db.get_global_settings().get("daily_quota_mb") or 0)
-    if used_24h > 0 or quota_mb > 0:
+    if is_vip:
+        lines.append(f"▫️ مصرف ۲۴ ساعت اخیر: {db.format_size(used_24h)} (معاف از محدودیت)")
+    elif used_24h > 0 or quota_mb > 0:
         q_note = f" از {quota_mb}MB" if quota_mb > 0 else ""
         lines.append(f"▫️ مصرف ۲۴ ساعت اخیر: {db.format_size(used_24h)}{q_note}")
 
@@ -1723,7 +1754,13 @@ async def show_admin_user_detail(
     if has_sess:
         rows.append([{"text": "🔐 حذف نشست روبیکا", "callback_data": f"adm_kick_ask:{target_uid}:{back_page}", "style": "danger"}])
 
+    rows.append([{"text": "✉️ ارسال پیام به کاربر", "callback_data": f"adm_dm_ask:{target_uid}:{back_page}"}])
+
     if not is_admin_user(target_uid):
+        if is_vip:
+            rows.append([{"text": "⭐️ لغو اشتراک ویژه", "callback_data": f"adm_unvip:{target_uid}:{back_page}"}])
+        else:
+            rows.append([{"text": "⭐️ ویژه کردن (بدون محدودیت)", "callback_data": f"adm_vip:{target_uid}:{back_page}", "style": "success"}])
         if is_banned:
             rows.append([{"text": "✅ رفع مسدودیت", "callback_data": f"adm_unban:{target_uid}:{back_page}", "style": "success"}])
         else:
@@ -1888,7 +1925,7 @@ async def show_admin_stats(chat_id: int) -> None:
         "📊 <b>آمار کلی ربات</b>\n\n"
         "<b>کاربران</b>\n"
         f"▫️ کل: <i>{db.fa_num(s['total_users'])}</i> | فعال ۲۴ ساعت: <i>{db.fa_num(s.get('active_24h', 0))}</i>\n"
-        f"▫️ متصل به روبیکا: <i>{db.fa_num(len(connected_uids))}</i> | مسدود: <i>{db.fa_num(s['banned_users'])}</i>\n\n"
+        f"▫️ متصل به روبیکا: <i>{db.fa_num(len(connected_uids))}</i> | ویژه: <i>{db.fa_num(s.get('vip_users', 0))}</i> | مسدود: <i>{db.fa_num(s['banned_users'])}</i>\n\n"
         "<b>انتقال‌ها</b>\n"
         f"▫️ موفق: <i>{db.fa_num(s['done'])}</i> | ناموفق: <i>{db.fa_num(s['failed'])}</i> | لغو: <i>{db.fa_num(s['cancelled'])}</i>\n"
         f"▫️ نرخ موفقیت: {rate} | کل پارت‌ها: <i>{db.fa_num(s.get('total_parts_ul', 0))}</i>\n"
@@ -2865,6 +2902,9 @@ async def _cancel_active_step(chat_id: int, user_id: int) -> bool:
         elif mode in ("set_max_file", "set_quota"):
             await bot_api_send(chat_id, "🛑 تنظیم مقدار لغو شد.", reply_markup=get_admin_panel_keyboard())
             await show_admin_settings(chat_id, section="limits")
+        elif mode == "dm_user":
+            await bot_api_send(chat_id, "🛑 ارسال پیام به کاربر لغو شد.", reply_markup=get_admin_panel_keyboard())
+            await show_admin_user_detail(chat_id, int(ast_data["target_uid"]), back_page=int(ast_data.get("back_page") or 0))
         else:
             await bot_api_send(chat_id, "🛑 عملیات لغو شد.", reply_markup=get_admin_panel_keyboard())
         return True
@@ -3170,7 +3210,7 @@ async def start_handler(event: events.NewMessage.Event):
         return
     user_id = event.sender_id
     try:
-        db.touch_user(user_id)
+        await _touch_event_user(event)
         await _abort_login_if_active(user_id)
         edit_state.pop(user_id, None)
         admin_input_state.pop(user_id, None)
@@ -3286,7 +3326,7 @@ async def media_handler(event: events.NewMessage.Event):
     if event.out:
         return
     user_id = event.sender_id
-    db.touch_user(user_id)
+    await _touch_event_user(event)
 
     if not is_admin_user(user_id) and db.is_user_banned(user_id):
         await bot_api_send(
@@ -3294,6 +3334,21 @@ async def media_handler(event: events.NewMessage.Event):
             "🚫 دسترسی شما به این ربات مسدود شده است.",
             reply_to_message_id=event.message.id,
         )
+        return
+
+    if is_admin_user(user_id) and user_id in admin_input_state and admin_input_state[user_id].get("mode") == "dm_user":
+        ast_data = admin_input_state.pop(user_id)
+        t_uid = int(ast_data["target_uid"])
+        back_page = int(ast_data.get("back_page") or 0)
+        ok, err_kind, _ = await bot_api_copy_or_forward(t_uid, event.chat_id, event.message.id, mode="copy")
+        if ok:
+            msg_res = f"✅ پیام به کاربر <code>{t_uid}</code> ارسال شد."
+        elif err_kind == "blocked":
+            msg_res = f"⚠️ کاربر <code>{t_uid}</code> ربات را مسدود یا حذف کرده است."
+        else:
+            msg_res = f"❌ ارسال پیام به کاربر <code>{t_uid}</code> ناموفق بود."
+        await bot_api_send(event.chat_id, msg_res, reply_markup=get_admin_panel_keyboard())
+        await show_admin_user_detail(event.chat_id, t_uid, back_page=back_page)
         return
 
     if is_admin_user(user_id) and user_id in admin_input_state and admin_input_state[user_id].get("mode") == "broadcast_msg":
@@ -3398,7 +3453,7 @@ async def media_handler(event: events.NewMessage.Event):
             )
             return
         g = db.get_global_settings()
-        if not is_admin_user(user_id):
+        if not is_admin_user(user_id) and not db.is_user_vip(user_id):
             max_file_mb = int(g.get("max_file_mb") or 0)
             if max_file_mb > 0 and file_size > max_file_mb * 1000 * 1000:
                 await bot_api_send(
@@ -3493,7 +3548,7 @@ async def text_handler(event: events.NewMessage.Event):
     if event.out:
         return
     user_id = event.sender_id
-    db.touch_user(user_id)
+    await _touch_event_user(event)
     text = (event.text or "").strip()
     if not text:
         return
@@ -3593,6 +3648,20 @@ async def text_handler(event: events.NewMessage.Event):
                     reply_markup=get_admin_panel_keyboard(),
                 )
             await show_admin_force_join(event.chat_id)
+            return
+        if mode == "dm_user":
+            admin_input_state.pop(user_id, None)
+            t_uid = int(ast_data["target_uid"])
+            back_page = int(ast_data.get("back_page") or 0)
+            ok, err_kind, _ = await bot_api_copy_or_forward(t_uid, event.chat_id, event.message.id, mode="copy")
+            if ok:
+                msg_res = f"✅ پیام به کاربر <code>{t_uid}</code> ارسال شد."
+            elif err_kind == "blocked":
+                msg_res = f"⚠️ کاربر <code>{t_uid}</code> ربات را مسدود یا حذف کرده است."
+            else:
+                msg_res = f"❌ ارسال پیام به کاربر <code>{t_uid}</code> ناموفق بود."
+            await bot_api_send(event.chat_id, msg_res, reply_markup=get_admin_panel_keyboard())
+            await show_admin_user_detail(event.chat_id, t_uid, back_page=back_page)
             return
         if mode == "broadcast_msg":
             admin_input_state.pop(user_id, None)
@@ -4632,6 +4701,48 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
                 )
         delete_user_session(target_uid)
         await show_admin_user_detail(event.chat_id, target_uid, back_page=back_page, edit_msg_id=message.id)
+        return
+
+    if data.startswith("adm_vip:") or data.startswith("adm_unvip:"):
+        if not is_admin:
+            await _ans("دسترسی ندارید.", alert=True)
+            return
+        is_vip_action = data.startswith("adm_vip:")
+        parts = data.split(":")
+        try:
+            target_uid = int(parts[1])
+            back_page = int(parts[2]) if len(parts) > 2 else 0
+        except Exception:
+            await _ans("خطا", alert=True)
+            return
+        db.set_user_vip(target_uid, is_vip_action)
+        await _ans("کاربر ویژه شد" if is_vip_action else "وضعیت ویژه لغو شد")
+        await show_admin_user_detail(event.chat_id, target_uid, back_page=back_page, edit_msg_id=message.id)
+        return
+
+    if data.startswith("adm_dm_ask:"):
+        if not is_admin:
+            await _ans("دسترسی ندارید.", alert=True)
+            return
+        parts = data.split(":")
+        try:
+            target_uid = int(parts[1])
+            back_page = int(parts[2]) if len(parts) > 2 else 0
+        except Exception:
+            await _ans("خطا", alert=True)
+            return
+        admin_input_state[user_id] = {
+            "mode": "dm_user",
+            "target_uid": target_uid,
+            "back_page": back_page,
+            "created_at": time.time(),
+        }
+        await _ans()
+        await bot_api_send(
+            event.chat_id,
+            f"✉️ پیام مورد نظر برای کاربر <code>{target_uid}</code> را بفرستید (متن یا مدیا).\nبرای لغو «انصراف» بفرستید.",
+            reply_markup=get_login_cancel_kb(),
+        )
         return
 
     if data.startswith("adm_ban:") or data.startswith("adm_unban:"):
