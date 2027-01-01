@@ -46,7 +46,7 @@ TG_API_BASE = f"https://api.telegram.org/bot{BOT_TOKEN}"
 COPY_BUF_SIZE = 4 * 1024 * 1024
 PART_UPLOAD_TIMEOUT_SEC = 60
 INTER_PART_DELAY_SEC = 5.0
-MAX_UPLOAD_RESETS = 1
+MAX_UPLOAD_RESETS = 2
 AUTO_PART_RETRIES = 3
 AUTO_RETRY_COOLDOWN_SEC = 4.0
 
@@ -320,6 +320,7 @@ def _patch_rubpy_upload(rub_client, timeout_sec: int = PART_UPLOAD_TIMEOUT_SEC) 
 
         mime = mime or (file_name.rsplit(".", 1)[-1] if "." in file_name else "bin")
         log = logging.getLogger("rubpy")
+        effective_retries = min(max(int(max_retries or 2), 1), 2)
 
         result = await self.client.request_send_file(file_name, file_size, mime)
         file_id = result.id
@@ -342,7 +343,8 @@ def _patch_rubpy_upload(rub_client, timeout_sec: int = PART_UPLOAD_TIMEOUT_SEC) 
             else:
                 data = file[index * chunk : (index + 1) * chunk]
 
-            for attempt in range(max_retries):
+            chunk_err: Optional[Exception] = None
+            for attempt in range(effective_retries):
                 try:
                     async with self.session.post(
                         url=upload_url,
@@ -356,18 +358,33 @@ def _patch_rubpy_upload(rub_client, timeout_sec: int = PART_UPLOAD_TIMEOUT_SEC) 
                         },
                         data=data,
                         proxy=self.client.proxy,
-                        timeout=aiohttp.ClientTimeout(total=20),
+                        timeout=aiohttp.ClientTimeout(total=10),
                     ) as response:
                         upload_result = await response.json(content_type=None)
+                        chunk_err = None
                         break
                 except Exception as e:
+                    chunk_err = e
                     log.warning(
-                        f"Chunk {index + 1}/{total_parts} error (attempt {attempt + 1}/{max_retries}): {e}"
+                        f"Chunk {index + 1}/{total_parts} dc={dc_id} error (attempt {attempt + 1}/{effective_retries}): {e}"
                     )
-                    if attempt < max_retries - 1:
+                    if index == 0 and resets < MAX_UPLOAD_RESETS:
+                        break
+                    if attempt < effective_retries - 1:
                         await asyncio.sleep(backoff)
-                    else:
-                        raise
+
+            if chunk_err is not None:
+                if index == 0 and resets < MAX_UPLOAD_RESETS:
+                    resets += 1
+                    print(f"[Upload] Dead DC {dc_id} on chunk 1; requesting a fresh DC...", flush=True)
+                    result = await self.client.request_send_file(file_name, file_size, mime)
+                    file_id = result.id
+                    dc_id = result.dc_id
+                    upload_url = result.upload_url
+                    access_hash_send = result.access_hash_send
+                    print(f"[Upload] Switched to dc={dc_id} | file_id={file_id}", flush=True)
+                    continue
+                raise chunk_err
 
             if upload_result and upload_result.get("status") == "ERROR_TRY_AGAIN":
                 resets += 1
