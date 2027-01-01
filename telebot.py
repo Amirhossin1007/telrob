@@ -2632,6 +2632,51 @@ async def state_cleanup_task() -> None:
             print(f"[state_cleanup_task] Exception: {e}", flush=True)
 
 
+async def _cancel_active_step(chat_id: int, user_id: int) -> bool:
+    if user_id in login_state:
+        await _abort_login_if_active(user_id)
+        await bot_api_send(chat_id, "🛑 ورود به اکانت لغو شد.", reply_markup=_remove_reply_kb())
+        await show_account_management(chat_id, user_id)
+        return True
+    if user_id in edit_state:
+        est = edit_state.pop(user_id)
+        label = "تغییر نام فایل" if est.get("mode") == "name" else "تغییر کپشن"
+        await bot_api_send(chat_id, f"🛑 {label} لغو شد.", reply_markup=_remove_reply_kb())
+        pk = (est["chat_id"], est["msg_id"])
+        info = pending_files.get(pk)
+        if info and int(info.get("user_id") or 0) == int(user_id):
+            is_zip = Path(info["file_name"]).suffix.lower() == ".zip"
+            await bot_api_send(
+                chat_id,
+                _build_send_confirm_text(info),
+                reply_markup=get_send_confirm_kb(
+                    est["msg_id"], int(info["file_size"]),
+                    info["zip_enabled"], info["split_enabled"], int(info["split_part_mb"]), is_zip,
+                    safe_mode=bool(info.get("safe_mode", False)),
+                ),
+            )
+        else:
+            await bot_api_send(chat_id, _main_menu_text(), reply_markup=get_main_keyboard(is_admin_user(user_id)))
+        return True
+    if user_id in admin_input_state:
+        ast_data = admin_input_state.pop(user_id)
+        mode = ast_data.get("mode")
+        if mode == "add_admin":
+            await bot_api_send(chat_id, "🛑 افزودن ادمین لغو شد.", reply_markup=get_admin_panel_keyboard())
+            await show_admin_admins(chat_id)
+        elif mode in ("add_channel_title", "add_channel_ref"):
+            await bot_api_send(chat_id, "🛑 افزودن کانال لغو شد.", reply_markup=get_admin_panel_keyboard())
+            await show_admin_force_join(chat_id)
+        elif mode == "broadcast_msg":
+            broadcast_state.pop(user_id, None)
+            await bot_api_send(chat_id, "🛑 ارسال همگانی لغو شد.", reply_markup=get_admin_panel_keyboard())
+            await show_admin_broadcast_menu(chat_id)
+        else:
+            await bot_api_send(chat_id, "🛑 عملیات لغو شد.", reply_markup=get_admin_panel_keyboard())
+        return True
+    return False
+
+
 # ─── Rubika login flow ───────────────────────────────────────────────────────
 
 async def _abort_login_if_active(user_id: int) -> None:
@@ -2998,18 +3043,7 @@ async def unknown_command_handler(event: events.NewMessage.Event):
             await show_admin_panel(event.chat_id)
             return
         if cmd == "/cancel" and (user_id in login_state or user_id in edit_state or user_id in admin_input_state):
-            if user_id in login_state:
-                await _abort_login_if_active(user_id)
-                await bot_api_send(
-                    event.chat_id,
-                    "🛑 ورود به اکانت لغو شد.",
-                    reply_markup=get_main_keyboard(is_admin_user(user_id)),
-                )
-                return
-            edit_state.pop(user_id, None)
-            admin_input_state.pop(user_id, None)
-            broadcast_state.pop(user_id, None)
-            await bot_api_send(event.chat_id, "🛑 عملیات لغو شد.")
+            await _cancel_active_step(event.chat_id, user_id)
             return
         await bot_api_send(
             event.chat_id,
@@ -3079,6 +3113,7 @@ async def media_handler(event: events.NewMessage.Event):
             "msg_id": event.message.id,
             "mode": bc_mode,
         }
+        await bot_api_send(event.chat_id, "پیش‌نمایش پیام:", reply_markup=get_admin_panel_keyboard())
         await bot_api_copy_or_forward(event.chat_id, event.chat_id, event.message.id, mode=bc_mode)
         mode_fa = "فوروارد همگانی" if bc_mode == "forward" else "پیام همگانی (کپی)"
         await bot_api_send(
@@ -3271,16 +3306,7 @@ async def text_handler(event: events.NewMessage.Event):
         return
 
     if text in ("🛑 انصراف", "انصراف") and (user_id in login_state or user_id in edit_state or user_id in admin_input_state):
-        if user_id in login_state:
-            await _abort_login_if_active(user_id)
-            await bot_api_send(
-                event.chat_id, "🛑 ورود به اکانت لغو شد.",
-                reply_markup=get_main_keyboard(is_admin_user(user_id)),
-            )
-            return
-        edit_state.pop(user_id, None)
-        admin_input_state.pop(user_id, None)
-        await bot_api_send(event.chat_id, "🛑 عملیات لغو شد.")
+        await _cancel_active_step(event.chat_id, user_id)
         return
 
     # Capture active admin step BEFORE checking menu buttons
@@ -3298,6 +3324,7 @@ async def text_handler(event: events.NewMessage.Event):
             await bot_api_send(
                 event.chat_id,
                 f"✅ کاربر <code>{new_uid}</code> به لیست ادمین‌ها اضافه شد." if added else "ℹ️ این کاربر از قبل ادمین است.",
+                reply_markup=get_admin_panel_keyboard(),
             )
             await show_admin_admins(event.chat_id)
             return
@@ -3345,11 +3372,12 @@ async def text_handler(event: events.NewMessage.Event):
             final_title = custom_title or info.get("title") or ref
             cid = db.add_force_channel(ref, title=final_title)
             if cid is None:
-                await bot_api_send(event.chat_id, "ℹ️ این کانال قبلاً اضافه شده است.")
+                await bot_api_send(event.chat_id, "ℹ️ این کانال قبلاً اضافه شده است.", reply_markup=get_admin_panel_keyboard())
             else:
                 await bot_api_send(
                     event.chat_id,
                     f"✅ کانال <b>{db.escape_html(final_title)}</b> (<code>{db.escape_html(ref)}</code>) تأیید و اضافه شد.",
+                    reply_markup=get_admin_panel_keyboard(),
                 )
             await show_admin_force_join(event.chat_id)
             return
@@ -3362,6 +3390,7 @@ async def text_handler(event: events.NewMessage.Event):
                 "msg_id": event.message.id,
                 "mode": bc_mode,
             }
+            await bot_api_send(event.chat_id, "پیش‌نمایش پیام:", reply_markup=get_admin_panel_keyboard())
             await bot_api_copy_or_forward(event.chat_id, event.chat_id, event.message.id, mode=bc_mode)
             mode_fa = "فوروارد همگانی" if bc_mode == "forward" else "پیام همگانی (کپی)"
             await bot_api_send(
@@ -3395,10 +3424,14 @@ async def text_handler(event: events.NewMessage.Event):
             if old_ext and not Path(new_name).suffix:
                 new_name = f"{new_name}{old_ext}"
             info["file_name"] = new_name
-            await bot_api_send(event.chat_id, f"✅ نام فایل تغییر کرد: <code>{db.escape_html(new_name)}</code>")
+            await bot_api_send(event.chat_id, f"✅ نام فایل تغییر کرد: <code>{db.escape_html(new_name)}</code>", reply_markup=_remove_reply_kb())
         else:
             info["caption"] = "" if text == "-" else text[:1024]
-            await bot_api_send(event.chat_id, "✅ کپشن فایل به‌روز شد." if info["caption"] else "✅ کپشن فایل پاک شد.")
+            await bot_api_send(
+                event.chat_id,
+                "✅ کپشن فایل به‌روز شد." if info["caption"] else "✅ کپشن فایل پاک شد.",
+                reply_markup=_remove_reply_kb(),
+            )
         info["created_at"] = time.time()
         is_zip = Path(info["file_name"]).suffix.lower() == ".zip"
         await bot_api_edit(
@@ -3595,7 +3628,7 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
             if mode == "name"
             else "📝 کپشن دلخواه را بفرستید (برای حذف کپشن <code>-</code> بفرستید، یا «انصراف»):"
         )
-        await bot_api_send(event.chat_id, prompt)
+        await bot_api_send(event.chat_id, prompt, reply_markup=get_login_cancel_kb())
         return
 
     if data.startswith("adm_set_max_file:"):
@@ -3651,6 +3684,7 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         await bot_api_send(
             event.chat_id,
             "➕ ابتدا <b>نام نمایشی کانال</b> را بفرستید (نامی که روی دکمه به کاربر نشان داده می‌شود).\nبرای لغو «انصراف» بفرستید.",
+            reply_markup=get_login_cancel_kb(),
         )
         return
 
@@ -3704,7 +3738,7 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
             return
         admin_input_state[user_id] = {"mode": "add_admin"}
         await _ans()
-        await bot_api_send(event.chat_id, "➕ آیدی عددی تلگرام ادمین جدید را بفرستید (یا «انصراف»):")
+        await bot_api_send(event.chat_id, "➕ آیدی عددی تلگرام ادمین جدید را بفرستید (یا «انصراف»):", reply_markup=get_login_cancel_kb())
         return
 
     if data.startswith("adm_del_admin:"):
@@ -3735,7 +3769,11 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         admin_input_state[user_id] = {"mode": "broadcast_msg", "bc_mode": bc_mode}
         await _ans()
         label = "فوروارد" if bc_mode == "forward" else "پیام"
-        await bot_api_send(event.chat_id, f"📣 حالا {label} مورد نظر را بفرستید (متن یا فایل/مدیا). برای لغو «انصراف» بفرستید.")
+        await bot_api_send(
+            event.chat_id,
+            f"📣 حالا {label} مورد نظر را بفرستید (متن یا فایل/مدیا). برای لغو «انصراف» بفرستید.",
+            reply_markup=get_login_cancel_kb(),
+        )
         return
 
     if data == "adm_bc_cancel":
