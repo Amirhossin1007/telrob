@@ -1,77 +1,134 @@
+<div align="center">
+
 # tg2rb
 
-ربات تلگرام برای انتقال فایل از تلگرام به پیام‌های ذخیره‌شده‌ی (Saved Messages) اکانت روبیکای کاربر، با صف مشترک عادلانه، سشن مستقل برای هر کاربر و پنل مدیریت.
+**Fast, fair, multi-user Telegram to Rubika file relay bot**
 
-## قابلیت‌ها
+[English](README.md) · [فارسی](README-fa.md)
 
-### انتقال فایل
-- سشن روبیکای مستقل برای هر کاربر (ورود داخل تلگرام با شماره، رمز دومرحله‌ای با سقف ۳ تلاش و کد ۶ رقمی؛ پشتیبانی از ارقام فارسی و عربی)
-- دانلود موازی از تلگرام (`Telethon` + `cryptg` + `uvloop` روی لینوکس) با پایپ‌لاین `6×2`، بازیابی خودکار روی `FloodWait`های کوتاه، گارد تطبیقی AIMD و تخمین زمان باقی‌مانده با EMA
-- آپلود در پروسس جداگانه (`rubpy==7.3.5` با چانک `1MB`) با failover سریع روی DCهای ناسالم روبیکا، تایم‌اوت قابل‌تنظیم از پنل ادمین، تلاش مجدد خودکار تا ۳ بار و لغو واقعی در هر مرحله
-- فشرده‌سازی ZIP هوشمند (نمایش حجم قبل و بعد در صورت کاهش حجم)
-- رمزگذاری فایل با رمز تصادفی یا دستی (`AES-256` از طریق `pyzipper`)
-- پارت‌بندی فایل‌های حجیم (`<stem>_P<N>.zip`) با قفل اجباری قابل‌کنترل بالای `99MB` و ادامه‌ی آپلود از پارت ناموفق
-- صف ترکیبی FIFO + نوبت‌دهی عادلانه (Round-Robin) بین پارت‌های فایل‌هایی که در بازه‌ی ۵ دقیقه وارد صف شده‌اند، همراه با نمایش زنده‌ی جایگاه و زمان تقریبی انتظار
-- تغییر نام فایل قبل از ارسال
-- بخش **«📁 فایل‌های من»** با نمایش فایل فعال و تاریخچه‌ی صفحه‌بندی‌شده‌ی فایل‌های قبلی
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Ubuntu%20%7C%20Debian-E95420?logo=ubuntu&logoColor=white)](https://ubuntu.com/)
+[![Rubika](https://img.shields.io/badge/rubpy-7.3.5-2CA5E0)](https://github.com/shayanheidari01/rubika)
+[![Telegram](https://img.shields.io/badge/Telegram-%40FSITPro-26A5E4?logo=telegram&logoColor=white)](https://t.me/FSITPro)
 
-### مدیریت و امنیت
-- منوی شیشه‌ای (Inline) با ادیت درجا برای کاربران عادی و پنل مدیریت کیبوردی برای ادمین
-- پشتیبانی از ادمین‌های متعدد (`.env` و جدول `admins` در دیتابیس)
-- جوین اجباری چندکاناله با بررسی ادمین بودن ربات، تاگل تکی هر کانال و مرتب‌سازی
-- محدودیت سقف حجم هر فایل و سهمیه‌ی روزانه (۲۴ ساعت اخیر) و سقف سرعت دانلود سراسری (Token Bucket)
-- ارسال و فوروارد همگانی با پیش‌نمایش، مودال تأیید و rate-limit امن
-- تنظیمات سیستم بخش‌بندی‌شده (پارت‌بندی و فشرده‌سازی، سرعت و مهلت، محدودیت و سهمیه، توقف/ازسرگیری صف)
-- آمار کلی زنده (کاربران فعال/متصل/مسدود، انتقال‌های ۲۴ ساعت اخیر و کل، نرخ موفقیت، سرعت میانگین، فضای آزاد دیسک) و جزئیات هر کاربر
-- حداقل‌سازی داده‌ها: پاک شدن رمز/کپشن/مسیر فایل پس از اتمام، و پاک‌سازی کامل تاریخچه و پروفایل کاربر هنگام خروج یا حذف نشست
-- دسترسی `.env` با `chmod 600` و گزارش خودکار خطاهای سیستمی برای ادمین
+</div>
 
-## پیش‌نیازها
+---
 
-- سرور Ubuntu یا Debian با دسترسی `sudo`
-- `BOT_TOKEN` از [@BotFather](https://t.me/BotFather)
-- `API_ID` و `API_HASH` از [my.telegram.org](https://my.telegram.org)
-- آیدی عددی تلگرام ادمین (پشتیبانی از چند آیدی با کاما، مثل `123456,789012`)
+`tg2rb` transfers files, photos, videos, and audio directly from Telegram into each user's own **Rubika Saved Messages**. Every user signs in with their own isolated Rubika session, downloads run in parallel via Telethon MTProto, and uploads run in a separate fault-tolerant worker process with fair round-robin queueing.
 
-## نصب
+## Architecture
+
+```text
+Telegram User
+     │
+     ▼
+telebot.py  (Telethon + cryptg + uvloop, 6×2 parallel download, inline UI & admin panel)
+     │
+     ▼
+queue_db.py (SQLite WAL — fair FIFO + 5-min round-robin queue, quotas, admins, force-join)
+     │
+     ▼
+rub.py      (Isolated upload worker — rubpy 7.3.5, 1MB chunks, DC failover, part splitting)
+     │
+     ▼
+Rubika Saved Messages
+```
+
+## Features
+
+### Transfer Engine
+- **Isolated per-user Rubika sessions** — in-bot login with Iranian phone validation, optional two-step passkey (3 attempts), and 6-digit OTP (supports Persian and Arabic digits).
+- **High-speed parallel Telegram downloads** — `Telethon` + `cryptg` + `uvloop` (Linux) with `6×2` pipelining, 30s per-chunk timeout, safe `os.pwrite` synchronization, short `FloodWait` recovery, AIMD global pacing guard, and asymmetric-EMA remaining-time estimation.
+- **Fault-tolerant Rubika upload worker** — separate `systemd` service uploading in a dedicated subprocess with `1MB` chunks, fast failover across unhealthy Rubika DCs, configurable timeout, up to 3 automatic retries per part, and instant cancellation at any stage.
+- **Smart ZIP compression** — shows original and compressed sizes (`387.95MB → 72.26MB`) when compression shrinks the file.
+- **AES-256 encrypted ZIP** — random or user-defined password via `pyzipper` before uploading.
+- **Automatic part splitting** — splits large files into `<stem>_P<N>.zip` parts with a toggleable `99MB` mandatory split lock and resumes from the exact failed part.
+- **Fair hybrid queue** — FIFO combined with 5-minute window round-robin interleaving across multi-part tasks, with live queue position and wait-time ETA.
+- **Pre-upload rename** — rename any file before it enters the queue.
+- **My Files** — stacked inline button list with the active task pinned at top (blue) and paginated history with full per-task details.
+
+### Admin Panel & Access Control
+- **Clean UX split** — inline edit-in-place menus for regular users; dedicated reply-keyboard admin panel for admins (start link previews disabled).
+- **Multi-admin support** — configure admins via `.env` (`ADMIN_USER_ID=id1,id2`) and/or manage them live from the bot (`admins` table).
+- **Multi-channel force-join** — add channels via a verified 2-step wizard (checks bot admin rights), toggle individually, reorder, and accurately catches `member not found` / `user not found`.
+- **Quotas & limits** — configurable per-file size limit, rolling 24h daily user quota (with manual MB input), VIP exemption, and global download speed limit (token bucket).
+- **Broadcast & direct messages** — copy or forward broadcasts to all non-banned users with live preview and confirmation modal, plus direct admin-to-user messaging.
+- **Sectioned system settings** — organized into clean groups (files/splitting, speed/timeout, limits/quotas, pause/resume queue).
+- **Live stats & privacy-respecting user view** — active/connected/banned counts, 24h & lifetime transfers, success rate, average speed, free disk space, ban/unban, and VIP toggle. Admin views show Telegram ID, name, and `@username` while keeping Rubika phone numbers and names private.
+
+### Security & Data Minimization
+- `.env` is locked down with `chmod 600`.
+- Passwords, captions, and local file paths are wiped from the database once a task finishes or is cancelled.
+- Logging out or removing a session purges the user's Rubika profile and sensitive history.
+- Server installs use Git sparse-checkout so repo documentation files are not kept inside `/opt/tg2rb`.
+
+## Requirements
+
+- Ubuntu or Debian Linux server with `sudo`
+- `BOT_TOKEN` from [@BotFather](https://t.me/BotFather)
+- `API_ID` and `API_HASH` from [my.telegram.org](https://my.telegram.org) (required for Telethon MTProto downloads up to 2GB)
+- Numeric Telegram ID(s) for admin access
+
+## Quick Install
 
 ```bash
 sudo curl -fsSL https://raw.githubusercontent.com/Amirhossin1007/tg2rb/main/install.sh -o /root/install.sh && sudo bash /root/install.sh install
 ```
 
-پروژه در `/opt/tg2rb` کلون می‌شود، پیش‌نیازها و سرویس‌های `systemd` (`telegram-bot` و `rubika-worker`) ساخته می‌شوند و دستور `tg2rb` در `/usr/local/bin/tg2rb` قرار می‌گیرد.
+This installs the project into `/opt/tg2rb`, sets up the Python virtual environment, configures `telegram-bot` and `rubika-worker` systemd services, and installs the `tg2rb` CLI at `/usr/local/bin/tg2rb`.
 
-پس از نصب:
+Open the interactive management panel anytime with:
 
 ```bash
 tg2rb
 ```
 
-## دستورات `tg2rb`
+## CLI Commands
 
-| دستور | کار |
+| Command | Description |
 |---|---|
-| `tg2rb` | منوی تعاملی با وضعیت زنده‌ی سرویس‌ها، صف و دیسک |
-| `tg2rb <1-10>` | اجرای مستقیم گزینه‌ی همان شماره |
-| `tg2rb install` | نصب کامل |
-| `tg2rb update` | آپدیت از گیت‌هاب، نصب پکیج‌ها و راه‌اندازی مجدد سرویس‌ها |
-| `tg2rb start\|stop\|restart [bot\|worker\|all]` | کنترل سرویس‌ها |
-| `tg2rb reinstall` | ساخت دوباره‌ی `venv` و سرویس‌ها (با حفظ `.env`، دیتابیس و سشن‌ها) |
-| `tg2rb status` | وضعیت سرویس‌ها و صف |
-| `tg2rb logs` | لاگ زنده‌ی هر دو سرویس |
-| `tg2rb config` | ویرایش `.env` و اعمال تنظیمات |
-| `tg2rb uninstall` | حذف سرویس‌ها، دستور `tg2rb` و در صورت تأیید پوشه‌ی پروژه |
+| `tg2rb` | Open interactive panel with live service, queue, and disk status |
+| `tg2rb <1-10>` | Run a menu action directly by number |
+| `tg2rb install` | Full fresh installation |
+| `tg2rb update` | Pull latest commit from GitHub, update packages, restart services |
+| `tg2rb start\|stop\|restart [bot\|worker\|all]` | Control systemd services |
+| `tg2rb reinstall` | Rebuild `venv` and systemd units (keeps `.env`, DB, and sessions) |
+| `tg2rb status` | Show service and queue status |
+| `tg2rb logs` | Stream live logs for both services |
+| `tg2rb config` | Edit `.env` and apply changes |
+| `tg2rb uninstall` | Remove services, `tg2rb` command, and optionally `/opt/tg2rb` |
 
-## ساختار پروژه
+## Environment Variables (`.env`)
 
-| فایل | نقش |
+| Variable | Description |
 |---|---|
-| `telebot.py` | ربات تلگرام، دانلود موازی، ورود روبیکا، فایل‌های من و پنل مدیریت |
-| `rub.py` | Worker آپلود روبیکا (صف عادلانه، پچ `rubpy`، رمزگذاری و مدیریت پارت‌ها) |
-| `queue_db.py` | لایه‌ی SQLite مشترک (`WAL`) برای صف، تنظیمات، ادمین‌ها، کانال‌های اجباری و آمار |
-| `install.sh` | اسکریپت نصب، آپدیت و مدیریت سرویس‌ها (`tg2rb`) |
-| `requirements.txt` | وابستگی‌های پایتون (`telethon`، `cryptg`، `uvloop`، `pyzipper`، `rubpy==7.3.5` و...) |
+| `API_ID` | Telegram API ID from `my.telegram.org` |
+| `API_HASH` | 32-character hex API hash from `my.telegram.org` |
+| `BOT_TOKEN` | Telegram bot token from `@BotFather` |
+| `ADMIN_USER_ID` | One or more comma-separated numeric Telegram user IDs |
 
-## مجوز
+## Project Structure
 
-این پروژه تحت مجوز [MIT](LICENSE) منتشر شده است.
+| File | Role |
+|---|---|
+| `telebot.py` | Telegram bot, parallel downloader, Rubika login flow, My Files, and admin panel |
+| `rub.py` | Isolated Rubika upload worker (1MB chunks, DC failover, part builder, encryption) |
+| `queue_db.py` | Shared SQLite (`WAL`) layer for queue, settings, admins, force-join, quotas, and stats |
+| `install.sh` | Installer, updater, and interactive `tg2rb` service manager |
+| `requirements.txt` | Python dependencies (`telethon`, `cryptg`, `uvloop`, `pyzipper`, `rubpy==7.3.5`, etc.) |
+| `README.md` | English documentation (default) |
+| `README-fa.md` | Persian documentation |
+
+## License
+
+Released under the [MIT License](LICENSE).
+
+---
+
+<div align="center">
+
+Developed by **Amirhossein** · [Telegram @FSITPro](https://t.me/FSITPro) · [GitHub](https://github.com/Amirhossin1007/tg2rb)
+
+</div>

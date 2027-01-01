@@ -93,7 +93,7 @@ configure_sparse_checkout() {
 SCEOF
     "${g[@]}" read-tree -mu HEAD >/dev/null 2>&1 || true
   fi
-  rm -f "$APP_DIR/README.md" "$APP_DIR/.gitignore" "$APP_DIR/.gitattributes" "$APP_DIR/LICENSE"
+  rm -f "$APP_DIR/README.md" "$APP_DIR/README-fa.md" "$APP_DIR/.gitignore" "$APP_DIR/.gitattributes" "$APP_DIR/LICENSE"
 }
 
 ensure_repo() {
@@ -523,17 +523,17 @@ menu() {
   local c
   while true; do
     clear 2>/dev/null || true
-    echo -e "${CYAN}┌──────────────────────────────────────────────────────┐${NC}"
+    echo -e "${CYAN}╭──────────────────────────────────────────────────────╮${NC}"
     echo -e "${CYAN}│${NC}  ${BOLD}tg2rb${NC}  ${DIM}•${NC}  Telegram → Rubika Relay Manager            ${CYAN}│${NC}"
-    echo -e "${CYAN}├──────────────────────────────────────────────────────┤${NC}"
+    echo -e "${CYAN}╰──────────────────────────────────────────────────────╯${NC}"
     if is_installed; then
-      echo -e "${CYAN}│${NC}  Bot:    $(badge_for_svc "$BOT_SERVICE")    Worker: $(badge_for_svc "$WORKER_SERVICE")"
-      echo -e "${CYAN}│${NC}  Queue:  ${YELLOW}$(menu_queue_line)${NC}"
-      echo -e "${CYAN}│${NC}  Disk:   ${DIM}$(menu_disk_line)${NC}"
+      echo -e "  ${DIM}Bot:${NC}   $(badge_for_svc "$BOT_SERVICE")    ${DIM}Worker:${NC} $(badge_for_svc "$WORKER_SERVICE")"
+      echo -e "  ${DIM}Queue:${NC} ${YELLOW}$(menu_queue_line)${NC}"
+      echo -e "  ${DIM}Disk:${NC}  ${DIM}$(menu_disk_line)${NC}"
     else
-      echo -e "${CYAN}│${NC}  Status: ${YELLOW}not installed${NC}"
+      echo -e "  ${DIM}Status:${NC} ${YELLOW}not installed${NC}"
     fi
-    echo -e "${CYAN}└──────────────────────────────────────────────────────┘${NC}"
+    echo -e "${DIM}  ──────────────────────────────────────────────────────${NC}"
     echo
     echo -e "  ${BOLD}Setup${NC}"
     echo -e "   ${GREEN}1)${NC} Install          ${DIM}tg2rb install${NC}"
@@ -553,6 +553,8 @@ menu() {
     echo -e "  ${BOLD}Danger Zone${NC}"
     echo -e "  ${RED}10)${NC} Uninstall        ${DIM}tg2rb uninstall${NC}"
     echo -e "   ${DIM}0) Exit${NC}"
+    echo
+    echo -e "  ${DIM}Channel: https://t.me/FSITPro  •  GitHub: Amirhossin1007/tg2rb${NC}"
     echo
     read -rp "  Choose [0-10]: " c || exit 0
     case "$c" in
