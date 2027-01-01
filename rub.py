@@ -573,26 +573,26 @@ def _format_upload_text(
     lines = [
         "⬆️ <b>در حال آپلود به روبیکا</b>",
         "",
-        f"▫️ کد: <code>#{task_id}</code>",
-        f"▫️ فایل: <code>{db.escape_html(display_name)}</code>",
+        f"• کد: <code>#{task_id}</code>",
+        f"• فایل: <code>{db.escape_html(display_name)}</code>",
     ]
     if total_parts > 1:
         lines.extend([
             "",
-            f"▫️ پارت {db.fa_num(part_index)} از {db.fa_num(total_parts)} "
+            f"• پارت {db.fa_num(part_index)} از {db.fa_num(total_parts)} "
             f"({db.format_size(part_size)} از {db.format_size(total_size)})",
-            f"▫️ وضعیت: {db.format_parts_strip(parts_state, total_parts, active_part=part_index)}",
+            f"• وضعیت: {db.format_parts_strip(parts_state, total_parts, active_part=part_index)}",
         ])
     else:
-        lines.append(f"▫️ حجم: {db.format_size_with_compression(total_size, original_size, zip_enabled)}")
+        lines.append(f"• حجم: {db.format_size_with_compression(total_size, original_size, zip_enabled)}")
     lines.extend([
         "",
-        f"▫️ زمان: {db.format_duration_fa(elapsed_sec)} از {db.fa_num(timeout_sec)} ثانیه",
+        f"• زمان: {db.format_duration_fa(elapsed_sec)} از {db.fa_num(timeout_sec)} ثانیه",
     ])
     if min_total_sec > 0 and max_total_sec >= min_total_sec:
-        lines.append(f"▫️ زمان تقریبی: {db.format_eta_fa(min_total_sec)} تا {db.format_eta_fa(max_total_sec)}")
+        lines.append(f"• زمان تقریبی: {db.format_eta_fa(min_total_sec)} تا {db.format_eta_fa(max_total_sec)}")
     elif eta_sec > 0:
-        lines.append(f"▫️ زمان تقریبی: {db.format_eta_fa(eta_sec)}")
+        lines.append(f"• زمان تقریبی: {db.format_eta_fa(eta_sec)}")
     return "\n".join(lines)
 
 
@@ -858,9 +858,9 @@ def process_task(task: Dict[str, Any]) -> None:
                         status_msg_id,
                         (
                             f"✅ <b>پارت {db.fa_num(part_idx - 1)} از {db.fa_num(total_parts)} آپلود شد</b>\n\n"
-                            f"▫️ کد: <code>#{task_id}</code>\n"
-                            f"▫️ فایل: <code>{db.escape_html(display_name)}</code>\n"
-                            f"▫️ وضعیت: {db.format_parts_strip(parts_state, total_parts)}\n\n"
+                            f"• کد: <code>#{task_id}</code>\n"
+                            f"• فایل: <code>{db.escape_html(display_name)}</code>\n"
+                            f"• وضعیت: {db.format_parts_strip(parts_state, total_parts)}\n\n"
                             f"⏳ در حال آماده‌سازی پارت {db.fa_num(part_idx)} از {db.fa_num(total_parts)}..."
                         ),
                         reply_markup=_inline_cancel_markup(task_id),
@@ -980,8 +980,8 @@ def process_task(task: Dict[str, Any]) -> None:
                                     status_msg_id,
                                     (
                                         f"🔁 <b>در حال تلاش مجدد برای پارت {db.fa_num(part_idx)}</b>\n\n"
-                                        f"▫️ کد: <code>#{task_id}</code>\n"
-                                        f"▫️ فایل: <code>{db.escape_html(part_display_name)}</code>\n"
+                                        f"• کد: <code>#{task_id}</code>\n"
+                                        f"• فایل: <code>{db.escape_html(part_display_name)}</code>\n"
                                         "در حال ارسال مجدد..."
                                     ),
                                     reply_markup=_inline_cancel_markup(task_id),
@@ -1015,9 +1015,9 @@ def process_task(task: Dict[str, Any]) -> None:
                                 status_msg_id,
                                 (
                                     f"📬 <b>در صف آپلود (نوبت بعدی)</b>\n\n"
-                                    f"▫️ کد: <code>#{task_id}</code>\n"
-                                    f"▫️ فایل: <code>{db.escape_html(display_name)}</code>\n"
-                                    f"▫️ وضعیت: {db.format_parts_strip(parts_state, total_parts)}"
+                                    f"• کد: <code>#{task_id}</code>\n"
+                                    f"• فایل: <code>{db.escape_html(display_name)}</code>\n"
+                                    f"• وضعیت: {db.format_parts_strip(parts_state, total_parts)}"
                                 ),
                                 reply_markup=_inline_cancel_markup(task_id),
                             )
@@ -1060,7 +1060,7 @@ def process_task(task: Dict[str, Any]) -> None:
         )
 
         if chat_id:
-            parts_line = f"\n▫️ پارت‌ها: {db.fa_num(done_cnt)} از {db.fa_num(total_parts)}" if total_parts > 1 else ""
+            parts_line = f"\n• پارت‌ها: {db.fa_num(done_cnt)} از {db.fa_num(total_parts)}" if total_parts > 1 else ""
             size_line = db.format_size_with_compression(file_size, original_size, zip_enabled_flag)
             compressed_note = (
                 "\n\nپس از فشرده‌سازی زیر 99MB شد و یک‌جا ارسال گردید."
@@ -1073,17 +1073,17 @@ def process_task(task: Dict[str, Any]) -> None:
                 else ""
             )
             password_line = (
-                f"\n\n▫️ رمز فایل فشرده: <code>{db.escape_html(zip_password)}</code>"
+                f"\n\n• رمز فایل فشرده: <code>{db.escape_html(zip_password)}</code>"
                 if (safe_mode_flag and zip_password)
                 else ""
             )
             done_text = (
                 "🎉 <b>آپلود به اتمام رسید</b>\n\n"
-                f"▫️ کد: <code>#{task_id}</code>\n"
-                f"▫️ فایل: <code>{db.escape_html(display_name)}</code>\n"
-                f"▫️ حجم: {size_line}{parts_line}\n\n"
-                f"▫️ زمان: {db.format_duration_fa(total_ul_duration)}\n"
-                f"▫️ سرعت میانگین: {db.format_speed(avg_spd)}{password_line}{compressed_note}"
+                f"• کد: <code>#{task_id}</code>\n"
+                f"• فایل: <code>{db.escape_html(display_name)}</code>\n"
+                f"• حجم: {size_line}{parts_line}\n\n"
+                f"• زمان: {db.format_duration_fa(total_ul_duration)}\n"
+                f"• سرعت میانگین: {db.format_speed(avg_spd)}{password_line}{compressed_note}"
             )
             if status_msg_id:
                 _tg_api_delete(chat_id, status_msg_id)
