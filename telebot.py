@@ -2039,6 +2039,8 @@ async def fast_download(
     chunk_queue = deque(range(num_parts))
     loop = asyncio.get_running_loop()
 
+    pending_writes: set = set()
+
     async def connection_worker(sender):
         while True:
             if not chunk_queue or cancel_event.is_set() or failed[0]:
@@ -2049,11 +2051,19 @@ async def fast_download(
                 await _dl_flood_guard.wait_turn(cancel_event)
                 if cancel_event.is_set() or failed[0]:
                     return
-                result = await sender.send(
-                    GetFileRequest(location=location, offset=offset, limit=CHUNK_SIZE, cdn_supported=False)
+                result = await asyncio.wait_for(
+                    sender.send(
+                        GetFileRequest(location=location, offset=offset, limit=CHUNK_SIZE, cdn_supported=False)
+                    ),
+                    timeout=30.0,
                 )
                 chunk_data = result.bytes
-                await loop.run_in_executor(None, lambda d=chunk_data, o=offset: os.pwrite(fd, d, o))
+                wf = loop.run_in_executor(None, lambda d=chunk_data, o=offset: os.pwrite(fd, d, o))
+                pending_writes.add(wf)
+                try:
+                    await asyncio.shield(wf)
+                finally:
+                    pending_writes.discard(wf)
                 _dl_flood_guard.on_success()
                 bytes_done[0] += len(chunk_data)
                 if on_progress:
@@ -2111,10 +2121,15 @@ async def fast_download(
                     await asyncio.gather(*pending_w, return_exceptions=True)
                 break
     finally:
+        if pending_writes:
+            await asyncio.gather(*list(pending_writes), return_exceptions=True)
         os.close(fd)
         for s in senders:
             try:
-                await client._return_exported_sender(s)
+                if failed[0] or cancel_event.is_set():
+                    await s.disconnect()
+                else:
+                    await client._return_exported_sender(s)
             except Exception:
                 pass
 
@@ -2553,15 +2568,49 @@ async def _run_single_download(task: Dict[str, Any]) -> None:
                 enc_name = f"{Path(prepared_name).stem}_safe.zip"
                 enc_path = DOWNLOAD_DIR / enc_name
                 loop = asyncio.get_running_loop()
-                prepared_path = await loop.run_in_executor(
-                    None,
-                    _create_zip_sync,
-                    prepared_path,
-                    enc_path,
-                    db.safe_filename(prepared_name),
-                    task_id,
-                    zip_password,
-                )
+                try:
+                    enc_out = await loop.run_in_executor(
+                        None,
+                        _create_zip_sync,
+                        prepared_path,
+                        enc_path,
+                        db.safe_filename(prepared_name),
+                        task_id,
+                        zip_password,
+                    )
+                except InterruptedError:
+                    download_path.unlink(missing_ok=True)
+                    final_path.unlink(missing_ok=True)
+                    enc_path.unlink(missing_ok=True)
+                    db.mark_task_cancelled(task_id)
+                    if status_msg_id:
+                        await bot_api_edit(
+                            chat_id, status_msg_id,
+                            f"🛑 <b>عملیات لغو شد و فایل پاک شد</b>\n\n🔢 کد: <code>#{task_id}</code>",
+                            reply_markup=_empty_inline(), important=True,
+                        )
+                    return
+                except OSError as e:
+                    download_path.unlink(missing_ok=True)
+                    final_path.unlink(missing_ok=True)
+                    enc_path.unlink(missing_ok=True)
+                    err_txt = (
+                        "فضای دیسک سرور هنگام رمزگذاری پر شد."
+                        if "no space" in str(e).lower()
+                        else "رمزگذاری فایل ناموفق بود."
+                    )
+                    db.mark_task_failed_final(task_id, "zip_error", str(e), stage="download")
+                    if status_msg_id:
+                        await bot_api_edit(
+                            chat_id, status_msg_id,
+                            f"❌ <b>{err_txt}</b>\n\n🔢 کد: <code>#{task_id}</code>",
+                            reply_markup=_empty_inline(), important=True,
+                        )
+                    await send_error_report("zip", f"#{task_id} - {raw_stored_name}", str(e))
+                    return
+                if prepared_path != enc_out:
+                    prepared_path.unlink(missing_ok=True)
+                prepared_path = enc_out
                 prepared_name = enc_name
                 final_size = prepared_path.stat().st_size
                 slice_bytes, total_parts, _ = db.compute_split_plan(
@@ -3097,7 +3146,7 @@ async def handle_login_passkey_input(event) -> None:
         if status_msg_id:
             await bot_api_edit(
                 event.chat_id, status_msg_id,
-                "❌ بررسی رمز انجام نشد. دوباره از «مدیریت اکانت» شروع کنید.",
+                "❌ بررسی رمز انجام نشد. دوباره از «➕ ثبت اکانت روبیکا» شروع کنید.",
                 reply_markup=_empty_inline(),
             )
         await bot_api_send(event.chat_id, "↩️ به منوی اصلی برگشتید.", reply_markup=get_main_keyboard(is_admin_user(user_id), has_session=user_has_session(user_id)))
@@ -3215,9 +3264,9 @@ async def handle_login_otp_input(event) -> None:
             login_state.pop(user_id, None)
             _cleanup_incomplete_session(user_id)
             msg = (
-                "❌ سه بار کد اشتباه وارد شد. دوباره از «مدیریت اکانت» شروع کنید."
+                "❌ سه بار کد اشتباه وارد شد. دوباره از «➕ ثبت اکانت روبیکا» شروع کنید."
                 if attempts >= 3
-                else "❌ تأیید کد انجام نشد. دوباره از «مدیریت اکانت» شروع کنید."
+                else "❌ تأیید کد انجام نشد. دوباره از «➕ ثبت اکانت روبیکا» شروع کنید."
             )
             if status_msg_id:
                 await bot_api_edit(event.chat_id, status_msg_id, msg, reply_markup=_empty_inline())

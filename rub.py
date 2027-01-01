@@ -768,7 +768,7 @@ def process_task(task: Dict[str, Any]) -> None:
                     (
                         "🔐 <b>نشست روبیکا یافت نشد</b>\n\n"
                         f"🔢 کد: <code>#{task_id}</code>\n"
-                        "فایل ذخیره‌شده هم پاک شد. از «👤 مدیریت اکانت» دوباره وارد شوید."
+                        "فایل ذخیره‌شده هم پاک شد. از «➕ ثبت اکانت روبیکا» دوباره وارد شوید."
                     ),
                     reply_markup=_empty_inline_markup(),
                     important=True,
@@ -836,6 +836,7 @@ def process_task(task: Dict[str, Any]) -> None:
 
         uploaded_names: List[str] = []
         uploaded_this_run = 0
+        last_uploaded_part = 0
 
         while True:
             part_idx = db.first_unfinished_part(parts_state, total_parts)
@@ -857,7 +858,7 @@ def process_task(task: Dict[str, Any]) -> None:
                         chat_id,
                         status_msg_id,
                         (
-                            f"✅ <b>پارت {db.fa_num(part_idx - 1)} از {db.fa_num(total_parts)} آپلود شد</b>\n\n"
+                            f"✅ <b>پارت {db.fa_num(last_uploaded_part or (part_idx - 1))} از {db.fa_num(total_parts)} آپلود شد</b>\n\n"
                             f"• کد: <code>#{task_id}</code>\n"
                             f"• فایل: <code>{db.escape_html(display_name)}</code>\n"
                             f"• وضعیت: {db.format_parts_strip(parts_state, total_parts)}\n\n"
@@ -992,6 +993,7 @@ def process_task(task: Dict[str, Any]) -> None:
 
                 total_ul_duration += part_seconds
                 parts_state[str(part_idx)] = "done"
+                last_uploaded_part = part_idx
                 uploaded_this_run += 1
                 uploaded_names.append(part_display_name)
                 db.update_task_parts_state(task_id, parts_state, total_parts, part_idx, total_ul_duration)

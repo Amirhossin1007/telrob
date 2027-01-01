@@ -1084,51 +1084,48 @@ def claim_next_upload() -> Optional[Dict[str, Any]]:
         if busy is not None:
             return None
 
-        while True:
-            rows = conn.execute(
-                """
-                SELECT * FROM tasks
-                WHERE status = 'queued'
-                ORDER BY queued_at ASC, id ASC
-                """
-            ).fetchall()
-            if not rows:
-                return None
+        rows = conn.execute(
+            """
+            SELECT * FROM tasks
+            WHERE status = 'queued'
+            ORDER BY queued_at ASC, id ASC
+            """
+        ).fetchall()
+        if not rows:
+            return None
 
-            cancelled_any = False
-            live_rows = []
-            for r in rows:
-                if r["cancel_requested"]:
-                    conn.execute(
-                        "UPDATE tasks SET status = 'cancelled', zip_password = '', caption = '', file_path = NULL, finished_at = ? WHERE id = ?",
-                        (now, r["id"]),
-                    )
-                    cancelled_any = True
-                else:
-                    live_rows.append(r)
-            if not live_rows:
-                return None
+        live_rows = []
+        for r in rows:
+            if r["cancel_requested"]:
+                conn.execute(
+                    "UPDATE tasks SET status = 'cancelled', zip_password = '', caption = '', file_path = NULL, finished_at = ? WHERE id = ?",
+                    (now, r["id"]),
+                )
+            else:
+                live_rows.append(r)
+        if not live_rows:
+            return None
 
-            oldest_q = float(live_rows[0]["queued_at"] or live_rows[0]["created_at"] or now)
-            window_rows = [
-                r for r in live_rows
-                if (float(r["queued_at"] or r["created_at"] or now) - oldest_q) <= 300.0
-            ]
-            chosen = min(
-                window_rows,
-                key=lambda r: (
-                    float(r["last_part_at"] or 0.0),
-                    float(r["queued_at"] or r["created_at"] or 0.0),
-                    int(r["id"]),
-                ),
-            )
+        oldest_q = float(live_rows[0]["queued_at"] or live_rows[0]["created_at"] or now)
+        window_rows = [
+            r for r in live_rows
+            if (float(r["queued_at"] or r["created_at"] or now) - oldest_q) <= 300.0
+        ]
+        chosen = min(
+            window_rows,
+            key=lambda r: (
+                float(r["last_part_at"] or 0.0),
+                float(r["queued_at"] or r["created_at"] or 0.0),
+                int(r["id"]),
+            ),
+        )
 
-            conn.execute(
-                "UPDATE tasks SET status = 'uploading', ul_started_at = ? WHERE id = ?",
-                (now, chosen["id"]),
-            )
-            updated = conn.execute("SELECT * FROM tasks WHERE id = ?", (chosen["id"],)).fetchone()
-            return _row_to_dict(updated)
+        conn.execute(
+            "UPDATE tasks SET status = 'uploading', ul_started_at = ? WHERE id = ?",
+            (now, chosen["id"]),
+        )
+        updated = conn.execute("SELECT * FROM tasks WHERE id = ?", (chosen["id"],)).fetchone()
+        return _row_to_dict(updated)
 
 
 def has_other_queued_tasks(exclude_task_id: int) -> bool:
@@ -1548,25 +1545,39 @@ def is_cancel_requested(task_id: int) -> bool:
 
 
 def _queue_position_on_conn(conn: sqlite3.Connection, task_id: int) -> Tuple[int, int]:
-    target = conn.execute(
-        "SELECT status, queued_at, id FROM tasks WHERE id = ?",
-        (int(task_id),),
-    ).fetchone()
-    total_row = conn.execute(
-        "SELECT COUNT(*) AS cnt FROM tasks WHERE status = 'queued'"
-    ).fetchone()
-    total = int(total_row["cnt"]) if total_row else 0
-    if target is None or target["status"] != "queued":
-        return 0, total
-    pos_row = conn.execute(
+    rows = conn.execute(
         """
-        SELECT COUNT(*) AS pos FROM tasks
-        WHERE status = 'queued'
-          AND (queued_at < ? OR (queued_at = ? AND id <= ?))
-        """,
-        (target["queued_at"], target["queued_at"], target["id"]),
-    ).fetchone()
-    return int(pos_row["pos"]) if pos_row else 1, total
+        SELECT id, queued_at, created_at, last_part_at
+        FROM tasks
+        WHERE status = 'queued' AND cancel_requested = 0
+        ORDER BY queued_at ASC, id ASC
+        """
+    ).fetchall()
+    total = len(rows)
+    if total == 0:
+        return 0, 0
+    remaining = list(rows)
+    order: List[int] = []
+    while remaining:
+        oldest_q = float(remaining[0]["queued_at"] or remaining[0]["created_at"] or 0.0)
+        window = [
+            r for r in remaining
+            if (float(r["queued_at"] or r["created_at"] or 0.0) - oldest_q) <= 300.0
+        ]
+        chosen = min(
+            window,
+            key=lambda r: (
+                float(r["last_part_at"] or 0.0),
+                float(r["queued_at"] or r["created_at"] or 0.0),
+                int(r["id"]),
+            ),
+        )
+        order.append(int(chosen["id"]))
+        remaining.remove(chosen)
+    tid = int(task_id)
+    if tid not in order:
+        return 0, total
+    return order.index(tid) + 1, total
 
 
 def get_task(task_id: int) -> Optional[Dict[str, Any]]:
