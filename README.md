@@ -129,6 +129,6 @@ Released under the [MIT License](LICENSE).
 
 <div align="center">
 
-Developed by **Amirhossein** · [Telegram @FSITPro](https://t.me/FSITPro) · [GitHub](https://github.com/Amirhossin1007/tg2rb)
+Developed by **Amirhossein** · [Telegram @FSITPro](https://t.me/FSITPro)
 
 </div>

@@ -143,7 +143,7 @@ tg2rb
 
 <div align="center">
 
-توسعه‌یافته توسط **امیرحسین** · [کانال تلگرام @FSITPro](https://t.me/FSITPro) · [GitHub](https://github.com/Amirhossin1007/tg2rb)
+توسعه‌یافته توسط **امیرحسین** · [کانال تلگرام @FSITPro](https://t.me/FSITPro)
 
 </div>
 
