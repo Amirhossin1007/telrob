@@ -55,12 +55,29 @@ def _safe_env_int(name: str, default: int = 0) -> int:
         raise RuntimeError(f"{name} must be a valid integer in .env.")
 
 
+def _parse_env_admin_ids(name: str = "ADMIN_USER_ID") -> List[int]:
+    raw = os.getenv(name, "").strip()
+    ids: List[int] = []
+    for part in raw.replace(";", ",").split(","):
+        p = part.strip()
+        if not p:
+            continue
+        try:
+            uid = int(p)
+            if uid > 0 and uid not in ids:
+                ids.append(uid)
+        except ValueError:
+            raise RuntimeError(f"{name} contains an invalid integer: {p}")
+    return ids
+
+
 API_ID = _safe_env_int("API_ID", 0)
 API_HASH = os.getenv("API_HASH", "").strip()
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-ADMIN_USER_ID = _safe_env_int("ADMIN_USER_ID", 0)
+ENV_ADMIN_IDS = _parse_env_admin_ids("ADMIN_USER_ID")
+ADMIN_USER_ID = ENV_ADMIN_IDS[0] if ENV_ADMIN_IDS else 0
 
-if not API_ID or not API_HASH or not BOT_TOKEN or not ADMIN_USER_ID:
+if not API_ID or not API_HASH or not BOT_TOKEN or not ENV_ADMIN_IDS:
     raise RuntimeError("API_ID, API_HASH, BOT_TOKEN, or ADMIN_USER_ID is missing in .env.")
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -93,6 +110,10 @@ ALREADY_COMPRESSED_EXTS = {
 
 pending_files: Dict[Tuple[int, int], Dict[str, Any]] = {}
 login_state: Dict[int, Dict[str, Any]] = {}
+edit_state: Dict[int, Dict[str, Any]] = {}
+admin_input_state: Dict[int, Dict[str, Any]] = {}
+broadcast_state: Dict[int, Dict[str, Any]] = {}
+_broadcast_running = False
 grouped_replied: Dict[int, float] = {}
 
 user_dl_workers: Dict[int, asyncio.Task] = {}
@@ -180,7 +201,11 @@ def _make_inline(rows: list) -> dict:
     for row in rows:
         kb_row = []
         for btn in row:
-            b = {"text": btn["text"], "callback_data": btn["callback_data"]}
+            b: Dict[str, Any] = {"text": btn["text"]}
+            if btn.get("url"):
+                b["url"] = btn["url"]
+            else:
+                b["callback_data"] = btn["callback_data"]
             if btn.get("style"):
                 b["style"] = btn["style"]
             kb_row.append(b)
@@ -225,6 +250,79 @@ async def bot_api_delete(chat_id: int, message_id: int) -> bool:
             return bool(data.get("ok"))
     except Exception:
         return False
+
+
+async def bot_api_copy_or_forward(
+    chat_id: int,
+    from_chat_id: int,
+    message_id: int,
+    mode: str = "copy",
+) -> Tuple[bool, str, int]:
+    """Returns (ok, error_kind, retry_after). error_kind in ('', 'blocked', 'rate_limit', 'other')."""
+    method = "forwardMessage" if mode == "forward" else "copyMessage"
+    payload = {
+        "chat_id": int(chat_id),
+        "from_chat_id": int(from_chat_id),
+        "message_id": int(message_id),
+    }
+    try:
+        session = await _get_http_session()
+        async with session.post(
+            f"{TG_API_BASE}/{method}",
+            json=payload,
+            timeout=aiohttp.ClientTimeout(total=15),
+        ) as resp:
+            data = await resp.json()
+            if data.get("ok"):
+                return True, "", 0
+            code = int(data.get("error_code") or 0)
+            desc = str(data.get("description") or "").lower()
+            if code == 429:
+                retry_after = int(data.get("parameters", {}).get("retry_after", 3))
+                return False, "rate_limit", max(retry_after, 1)
+            if code in (403,) or "blocked" in desc or "deactivated" in desc or "not found" in desc:
+                return False, "blocked", 0
+            return False, "other", 0
+    except Exception:
+        return False, "other", 0
+
+
+async def bot_api_get_chat(chat_id_or_username: str) -> Optional[Dict[str, Any]]:
+    try:
+        session = await _get_http_session()
+        async with session.get(
+            f"{TG_API_BASE}/getChat",
+            params={"chat_id": chat_id_or_username},
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as resp:
+            data = await resp.json()
+            if data.get("ok"):
+                return data.get("result")
+    except Exception:
+        pass
+    return None
+
+
+async def bot_api_is_member(chat_id_or_username: str, user_id: int) -> Optional[bool]:
+    """Returns True if member, False if not member, None if API check failed."""
+    try:
+        session = await _get_http_session()
+        async with session.get(
+            f"{TG_API_BASE}/getChatMember",
+            params={"chat_id": chat_id_or_username, "user_id": int(user_id)},
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as resp:
+            data = await resp.json()
+            if not data.get("ok"):
+                return None
+            status = str(data.get("result", {}).get("status") or "")
+            if status in ("creator", "administrator", "member"):
+                return True
+            if status == "restricted":
+                return bool(data.get("result", {}).get("is_member", False))
+            return False
+    except Exception:
+        return None
 
 
 async def bot_api_send(
@@ -595,7 +693,79 @@ def _create_zip_sync(
 # ─── Keyboards & UI builders ─────────────────────────────────────────────────
 
 def is_admin_user(user_id: int) -> bool:
-    return int(user_id) == int(ADMIN_USER_ID)
+    uid = int(user_id)
+    if uid in ENV_ADMIN_IDS:
+        return True
+    try:
+        return uid in db.get_db_admin_ids()
+    except Exception:
+        return False
+
+
+def _normalize_channel_ref(raw: str) -> Optional[str]:
+    s = (raw or "").strip()
+    if not s:
+        return None
+    if s.startswith("https://t.me/"):
+        s = "@" + s[len("https://t.me/"):].split("?", 1)[0].strip("/")
+    elif s.startswith("http://t.me/"):
+        s = "@" + s[len("http://t.me/"):].split("?", 1)[0].strip("/")
+    elif s.startswith("t.me/"):
+        s = "@" + s[len("t.me/"):].split("?", 1)[0].strip("/")
+    if s.startswith("@"):
+        return s if len(s) >= 4 else None
+    clean_num = db.to_ascii_digits(s)
+    if clean_num.lstrip("-").isdigit() and clean_num.startswith("-"):
+        return clean_num
+    return None
+
+
+def _channel_url(channel_ref: str) -> Optional[str]:
+    if channel_ref.startswith("@"):
+        return f"https://t.me/{channel_ref[1:]}"
+    return None
+
+
+async def check_force_join_missing(user_id: int) -> List[Dict[str, Any]]:
+    if is_admin_user(user_id):
+        return []
+    s = db.get_global_settings()
+    if not s.get("force_join_enabled"):
+        return []
+    channels = db.get_force_channels(only_enabled=True)
+    missing: List[Dict[str, Any]] = []
+    for ch in channels:
+        is_mem = await bot_api_is_member(ch["channel_ref"], user_id)
+        if is_mem is False:
+            missing.append(ch)
+    return missing
+
+
+def _force_join_markup(missing: List[Dict[str, Any]]) -> dict:
+    rows = []
+    for idx, ch in enumerate(missing, start=1):
+        label = ch.get("title") or ch["channel_ref"]
+        url = _channel_url(ch["channel_ref"])
+        if url:
+            rows.append([{"text": f"📢 عضویت در {label}", "url": url}])
+    rows.append([{"text": "✅ عضو شدم (بررسی)", "callback_data": "check_force_join", "style": "success"}])
+    return _make_inline(rows)
+
+
+async def send_force_join_prompt(chat_id: int, missing: List[Dict[str, Any]], edit_msg_id: Optional[int] = None) -> None:
+    lines = [
+        "🔐 <b>عضویت در کانال‌های زیر الزامی است</b>",
+        "",
+        "برای استفاده از ربات ابتدا در کانال‌های زیر عضو شوید و سپس دکمه‌ی «عضو شدم» را بزنید:",
+    ]
+    for ch in missing:
+        lines.append(f"▫️ {db.escape_html(ch.get('title') or ch['channel_ref'])}")
+    text = "\n".join(lines)
+    markup = _force_join_markup(missing)
+    if edit_msg_id:
+        await bot_api_edit(chat_id, edit_msg_id, text, reply_markup=markup)
+    else:
+        await bot_api_send(chat_id, text, reply_markup=markup)
 
 
 def _main_menu_text() -> str:
@@ -624,7 +794,9 @@ def get_admin_panel_keyboard() -> dict:
     return _make_reply_kb(
         [
             [{"text": "📊 آمار کلی"}, {"text": "👥 کاربران"}],
-            [{"text": "📋 صف آپلود"}, {"text": "⚙️ تنظیمات سیستم"}],
+            [{"text": "📋 صف آپلود"}, {"text": "📣 ارسال همگانی"}],
+            [{"text": "🔐 جوین اجباری"}, {"text": "👑 ادمین‌ها"}],
+            [{"text": "⚙️ تنظیمات سیستم"}],
             [{"text": "🔙 بازگشت"}],
         ],
         resize=True,
@@ -700,6 +872,10 @@ def get_send_confirm_kb(
 
     safe_label = "🔐 Safe Mode (ZIP رمزدار): روشن" if safe_mode else "🔐 Safe Mode (ZIP رمزدار): خاموش"
     rows.append([{"text": safe_label, "callback_data": f"toggle_file_safe:{original_msg_id}"}])
+    rows.append([
+        {"text": "✏️ تغییر نام", "callback_data": f"edit_file_name:{original_msg_id}"},
+        {"text": "📝 تغییر کپشن", "callback_data": f"edit_file_cap:{original_msg_id}"},
+    ])
 
     if file_size > db.AUTO_SPLIT_THRESHOLD_BYTES:
         rows.append([
@@ -776,12 +952,36 @@ def get_admin_settings_kb(s: Dict[str, Any]) -> dict:
             b["style"] = "primary"
         return b
 
+    def _max_file_btn(mb: int) -> dict:
+        selected = int(s.get("max_file_mb") or 0) == mb
+        label = "نامحدود" if mb == 0 else (f"{mb // 1000}GB" if mb >= 1000 and mb % 1000 == 0 else f"{mb}MB")
+        b: Dict[str, Any] = {
+            "text": f"✅ {label}" if selected else label,
+            "callback_data": f"adm_set_max_file:{mb}",
+        }
+        if selected:
+            b["style"] = "primary"
+        return b
+
+    def _quota_btn(mb: int) -> dict:
+        selected = int(s.get("daily_quota_mb") or 0) == mb
+        label = "نامحدود" if mb == 0 else (f"{mb // 1000}GB" if mb >= 1000 and mb % 1000 == 0 else f"{mb}MB")
+        b: Dict[str, Any] = {
+            "text": f"✅ {label}" if selected else label,
+            "callback_data": f"adm_set_quota:{mb}",
+        }
+        if selected:
+            b["style"] = "primary"
+        return b
+
     return _make_inline([
         [zip_btn],
         [split_btn],
         [_size_btn(20), _size_btn(45), _size_btn(95)],
         [_speed_btn(0), _speed_btn(10), _speed_btn(15), _speed_btn(25)],
         [_timeout_btn(45), _timeout_btn(60), _timeout_btn(90), _timeout_btn(120)],
+        [_max_file_btn(0), _max_file_btn(100), _max_file_btn(500), _max_file_btn(1000)],
+        [_quota_btn(0), _quota_btn(500), _quota_btn(1000), _quota_btn(3000)],
         [{"text": pause_label, "callback_data": "adm_toggle_pause", "style": pause_style}],
     ])
 
@@ -924,6 +1124,10 @@ async def show_admin_settings(chat_id: int, edit_msg_id: Optional[int] = None) -
     dl_limit = int(s.get("dl_speed_limit_mbs") or 0)
     dl_limit_text = "نامحدود" if dl_limit == 0 else f"<i>{dl_limit}MB/s</i>"
     ul_timeout = int(s.get("upload_timeout_sec") or 60)
+    max_file_mb = int(s.get("max_file_mb") or 0)
+    max_file_text = "نامحدود" if max_file_mb == 0 else f"<i>{max_file_mb}MB</i>"
+    quota_mb = int(s.get("daily_quota_mb") or 0)
+    quota_text = "نامحدود" if quota_mb == 0 else f"<i>{quota_mb}MB</i>"
     text = (
         "⚙️ <b>تنظیمات سیستم</b>\n\n"
         f"▫️ فشرده‌سازی ZIP: {'روشن' if s['zip_enabled'] else 'خاموش'}\n"
@@ -931,6 +1135,8 @@ async def show_admin_settings(chat_id: int, edit_msg_id: Optional[int] = None) -
         f"▫️ اندازه‌ی پارت: <i>{s['split_part_mb']}MB</i>\n"
         f"▫️ سقف سرعت دانلود: {dl_limit_text}\n"
         f"▫️ مهلت آپلود هر پارت: <i>{ul_timeout}s</i>\n"
+        f"▫️ سقف حجم هر فایل: {max_file_text}\n"
+        f"▫️ سهمیه‌ی روزانه کاربر: {quota_text}\n"
         f"▫️ وضعیت صف: {pause_text}\n\n"
         "فایل‌های بالای 99MB همیشه پارت‌بندی می‌شوند."
     )
@@ -939,6 +1145,155 @@ async def show_admin_settings(chat_id: int, edit_msg_id: Optional[int] = None) -
         await bot_api_edit(chat_id, edit_msg_id, text, reply_markup=markup)
     else:
         await bot_api_send(chat_id, text, reply_markup=markup)
+
+
+async def show_admin_force_join(chat_id: int, edit_msg_id: Optional[int] = None) -> None:
+    s = db.get_global_settings()
+    enabled = bool(s.get("force_join_enabled"))
+    channels = db.get_force_channels(only_enabled=False)
+    lines = [
+        "🔐 <b>مدیریت جوین اجباری</b>",
+        "",
+        f"▫️ وضعیت کلی: {'روشن' if enabled else 'خاموش'}",
+        f"▫️ تعداد کانال‌ها: <i>{db.fa_num(len(channels))}</i>",
+    ]
+    rows = [
+        [
+            {
+                "text": "🔐 جوین اجباری: روشن" if enabled else "🔐 جوین اجباری: خاموش",
+                "callback_data": "adm_fj_toggle",
+                "style": "success" if enabled else None,
+            }
+        ],
+        [{"text": "➕ افزودن کانال", "callback_data": "adm_fj_add", "style": "primary"}],
+    ]
+    if channels:
+        lines.append("")
+        for idx, ch in enumerate(channels, start=1):
+            cid = int(ch["id"])
+            st_icon = "✅" if ch["is_enabled"] else "⏸"
+            title = db.escape_html(ch.get("title") or ch["channel_ref"])
+            lines.append(f"{db.fa_num(idx)}. {st_icon} {title} (<code>{db.escape_html(ch['channel_ref'])}</code>)")
+            ctrl_row = [
+                {"text": f"{st_icon} {db.fa_num(idx)}", "callback_data": f"adm_fj_ch_toggle:{cid}"},
+            ]
+            if idx > 1:
+                ctrl_row.append({"text": "⬆️", "callback_data": f"adm_fj_move:{cid}:up"})
+            if idx < len(channels):
+                ctrl_row.append({"text": "⬇️", "callback_data": f"adm_fj_move:{cid}:down"})
+            ctrl_row.append({"text": "🗑", "callback_data": f"adm_fj_del:{cid}", "style": "danger"})
+            rows.append(ctrl_row)
+    else:
+        lines.append("\nهنوز کانالی اضافه نشده است.")
+    text = "\n".join(lines)
+    markup = _make_inline(rows)
+    if edit_msg_id:
+        await bot_api_edit(chat_id, edit_msg_id, text, reply_markup=markup)
+    else:
+        await bot_api_send(chat_id, text, reply_markup=markup)
+
+
+async def show_admin_admins(chat_id: int, edit_msg_id: Optional[int] = None) -> None:
+    db_admins = db.get_db_admins()
+    lines = [
+        "👑 <b>مدیریت ادمین‌ها</b>",
+        "",
+        "<b>مالکان اصلی (.env):</b>",
+    ]
+    for uid in ENV_ADMIN_IDS:
+        lines.append(f"▫️ <code>{uid}</code> (👑 مالک)")
+    rows = [[{"text": "➕ افزودن ادمین", "callback_data": "adm_add_admin", "style": "primary"}]]
+    if db_admins:
+        lines.extend(["", "<b>ادمین‌های اضافه‌شده:</b>"])
+        for a in db_admins:
+            uid = int(a["user_id"])
+            if uid in ENV_ADMIN_IDS:
+                continue
+            lines.append(f"▫️ <code>{uid}</code>")
+            rows.append([{"text": f"🗑 حذف {uid}", "callback_data": f"adm_del_admin:{uid}", "style": "danger"}])
+    text = "\n".join(lines)
+    markup = _make_inline(rows)
+    if edit_msg_id:
+        await bot_api_edit(chat_id, edit_msg_id, text, reply_markup=markup)
+    else:
+        await bot_api_send(chat_id, text, reply_markup=markup)
+
+
+async def show_admin_broadcast_menu(chat_id: int, edit_msg_id: Optional[int] = None) -> None:
+    total = len(db.get_broadcast_user_ids())
+    busy_note = "\n\n⚠️ هم‌اکنون یک ارسال همگانی در حال اجراست." if _broadcast_running else ""
+    text = (
+        "📣 <b>ارسال همگانی</b>\n\n"
+        f"▫️ گیرندگان فعال (غیرمسدود): <i>{db.fa_num(total)}</i> نفر\n\n"
+        "حالت ارسال را انتخاب کنید:"
+        f"{busy_note}"
+    )
+    markup = _make_inline([
+        [
+            {"text": "📝 پیام همگانی (کپی)", "callback_data": "adm_bc_mode:copy", "style": "primary"},
+            {"text": "📨 فوروارد همگانی", "callback_data": "adm_bc_mode:forward"},
+        ]
+    ])
+    if edit_msg_id:
+        await bot_api_edit(chat_id, edit_msg_id, text, reply_markup=markup)
+    else:
+        await bot_api_send(chat_id, text, reply_markup=markup)
+
+
+async def _run_broadcast_task(admin_chat_id: int, from_chat_id: int, msg_id: int, mode: str, status_msg_id: int) -> None:
+    global _broadcast_running
+    _broadcast_running = True
+    try:
+        user_ids = db.get_broadcast_user_ids()
+        total = len(user_ids)
+        sent = 0
+        blocked = 0
+        failed = 0
+        for idx, uid in enumerate(user_ids, start=1):
+            ok, err_kind, retry_after = await bot_api_copy_or_forward(uid, from_chat_id, msg_id, mode=mode)
+            if ok:
+                sent += 1
+            elif err_kind == "rate_limit":
+                await asyncio.sleep(min(retry_after + 1, 30))
+                ok2, err_kind2, _ = await bot_api_copy_or_forward(uid, from_chat_id, msg_id, mode=mode)
+                if ok2:
+                    sent += 1
+                elif err_kind2 == "blocked":
+                    blocked += 1
+                else:
+                    failed += 1
+            elif err_kind == "blocked":
+                blocked += 1
+            else:
+                failed += 1
+
+            if idx % 20 == 0 or idx == total:
+                await bot_api_edit(
+                    admin_chat_id,
+                    status_msg_id,
+                    (
+                        "📣 <b>در حال ارسال همگانی...</b>\n\n"
+                        f"▫️ پیشرفت: <i>{db.fa_num(idx)}</i> از <i>{db.fa_num(total)}</i>\n"
+                        f"▫️ موفق: <i>{db.fa_num(sent)}</i> | مسدود/حذف: <i>{db.fa_num(blocked)}</i> | خطا: <i>{db.fa_num(failed)}</i>"
+                    ),
+                )
+            await asyncio.sleep(0.06)
+
+        await bot_api_edit(
+            admin_chat_id,
+            status_msg_id,
+            (
+                "✅ <b>ارسال همگانی تمام شد</b>\n\n"
+                f"▫️ کل گیرندگان: <i>{db.fa_num(total)}</i>\n"
+                f"▫️ موفق: <i>{db.fa_num(sent)}</i>\n"
+                f"▫️ بلاک/حذف: <i>{db.fa_num(blocked)}</i>\n"
+                f"▫️ ناموفق: <i>{db.fa_num(failed)}</i>"
+            ),
+            reply_markup=_empty_inline(),
+            important=True,
+        )
+    finally:
+        _broadcast_running = False
 
 
 # ─── Account management (response-first) ──────────────────────────────────────
@@ -2549,6 +2904,12 @@ async def start_handler(event: events.NewMessage.Event):
             await bot_api_send(event.chat_id, "🚫 دسترسی شما به این ربات مسدود شده است.")
             return
 
+        missing_ch = await check_force_join_missing(user_id)
+        if missing_ch:
+            await bot_api_send(event.chat_id, "🏠", reply_markup=_remove_reply_kb())
+            await send_force_join_prompt(event.chat_id, missing_ch)
+            return
+
         await bot_api_send(event.chat_id, "🏠", reply_markup=_remove_reply_kb())
         await bot_api_send(
             event.chat_id,
@@ -2662,6 +3023,39 @@ async def media_handler(event: events.NewMessage.Event):
         )
         return
 
+    if is_admin_user(user_id) and user_id in admin_input_state and admin_input_state[user_id].get("mode") == "broadcast_msg":
+        bc_st = admin_input_state.pop(user_id)
+        bc_mode = bc_st.get("bc_mode", "copy")
+        total = len(db.get_broadcast_user_ids())
+        broadcast_state[user_id] = {
+            "from_chat_id": event.chat_id,
+            "msg_id": event.message.id,
+            "mode": bc_mode,
+        }
+        await bot_api_copy_or_forward(event.chat_id, event.chat_id, event.message.id, mode=bc_mode)
+        mode_fa = "فوروارد همگانی" if bc_mode == "forward" else "پیام همگانی (کپی)"
+        await bot_api_send(
+            event.chat_id,
+            (
+                "📣 <b>تأیید ارسال همگانی</b>\n\n"
+                f"▫️ حالت: {mode_fa}\n"
+                f"▫️ تعداد گیرندگان: <i>{db.fa_num(total)}</i> نفر\n\n"
+                "پیش‌نمایش بالا برای همه ارسال شود؟"
+            ),
+            reply_markup=_make_inline([
+                [
+                    {"text": "✅ تأیید و ارسال", "callback_data": "adm_bc_confirm", "style": "success"},
+                    {"text": "🛑 انصراف", "callback_data": "adm_bc_cancel", "style": "danger"},
+                ]
+            ]),
+        )
+        return
+
+    missing_ch = await check_force_join_missing(user_id)
+    if missing_ch:
+        await send_force_join_prompt(event.chat_id, missing_ch)
+        return
+
     if user_id in login_state:
         await bot_api_send(
             event.chat_id,
@@ -2712,6 +3106,33 @@ async def media_handler(event: events.NewMessage.Event):
                 reply_to_message_id=event.message.id,
             )
             return
+        g = db.get_global_settings()
+        if not is_admin_user(user_id):
+            max_file_mb = int(g.get("max_file_mb") or 0)
+            if max_file_mb > 0 and file_size > max_file_mb * 1000 * 1000:
+                await bot_api_send(
+                    event.chat_id,
+                    f"⚠️ حجم این فایل (<i>{db.format_size(file_size)}</i>) از سقف مجاز (<i>{max_file_mb}MB</i>) بیشتر است.",
+                    reply_to_message_id=event.message.id,
+                )
+                return
+            daily_quota_mb = int(g.get("daily_quota_mb") or 0)
+            if daily_quota_mb > 0:
+                used = db.get_user_daily_used_bytes(user_id)
+                limit_bytes = daily_quota_mb * 1000 * 1000
+                if used + file_size > limit_bytes:
+                    rem_bytes = max(limit_bytes - used, 0)
+                    await bot_api_send(
+                        event.chat_id,
+                        (
+                            "⚠️ <b>سهمیه‌ی روزانه شما کافی نیست</b>\n\n"
+                            f"▫️ سهمیه روزانه: <i>{daily_quota_mb}MB</i>\n"
+                            f"▫️ مصرف ۲۴ ساعت اخیر: <i>{db.format_size(used)}</i>\n"
+                            f"▫️ باقی‌مانده: <i>{db.format_size(rem_bytes)}</i>"
+                        ),
+                        reply_to_message_id=event.message.id,
+                    )
+                    return
         file_info = {
             "media_type": media_info["media_type"],
             "caption": media_info["caption"],
@@ -2810,10 +3231,21 @@ async def text_handler(event: events.NewMessage.Event):
         if text in ("📋 صف آپلود", "صف آپلود"):
             await show_admin_queue(event.chat_id)
             return
+        if text in ("📣 ارسال همگانی", "ارسال همگانی"):
+            await show_admin_broadcast_menu(event.chat_id)
+            return
+        if text in ("🔐 جوین اجباری", "جوین اجباری"):
+            await show_admin_force_join(event.chat_id)
+            return
+        if text in ("👑 ادمین‌ها", "ادمین‌ها"):
+            await show_admin_admins(event.chat_id)
+            return
         if text in ("⚙️ تنظیمات سیستم", "تنظیمات سیستم"):
             await show_admin_settings(event.chat_id)
             return
         if text in ("🔙 بازگشت", "بازگشت"):
+            admin_input_state.pop(user_id, None)
+            broadcast_state.pop(user_id, None)
             await bot_api_send(event.chat_id, "🏠", reply_markup=_remove_reply_kb())
             await bot_api_send(
                 event.chat_id,
@@ -2822,11 +3254,108 @@ async def text_handler(event: events.NewMessage.Event):
             )
             return
 
-    if text in ("🛑 انصراف", "انصراف") and user_id in login_state:
-        await _abort_login_if_active(user_id)
-        await bot_api_send(
-            event.chat_id, "🛑 ورود به اکانت لغو شد.",
-            reply_markup=get_main_keyboard(is_admin_user(user_id)),
+    if text in ("🛑 انصراف", "انصراف") and (user_id in login_state or user_id in edit_state or user_id in admin_input_state):
+        if user_id in login_state:
+            await _abort_login_if_active(user_id)
+            await bot_api_send(
+                event.chat_id, "🛑 ورود به اکانت لغو شد.",
+                reply_markup=get_main_keyboard(is_admin_user(user_id)),
+            )
+            return
+        edit_state.pop(user_id, None)
+        admin_input_state.pop(user_id, None)
+        await bot_api_send(event.chat_id, "🛑 عملیات لغو شد.")
+        return
+
+    if is_admin_user(user_id) and user_id in admin_input_state:
+        ast_data = admin_input_state.pop(user_id)
+        mode = ast_data.get("mode")
+        if mode == "add_admin":
+            raw_uid = db.to_ascii_digits(text).strip()
+            if not raw_uid.isdigit():
+                await bot_api_send(event.chat_id, "⚠️ آیدی باید فقط عدد باشد.")
+                return
+            new_uid = int(raw_uid)
+            added = db.add_db_admin(new_uid, added_by=user_id)
+            await bot_api_send(
+                event.chat_id,
+                f"✅ کاربر <code>{new_uid}</code> به لیست ادمین‌ها اضافه شد." if added else "ℹ️ این کاربر از قبل ادمین است.",
+            )
+            await show_admin_admins(event.chat_id)
+            return
+        if mode == "add_channel":
+            ref = _normalize_channel_ref(text)
+            if not ref:
+                await bot_api_send(
+                    event.chat_id,
+                    "⚠️ فرمت کانال نامعتبر است. نمونه: <code>@mychannel</code> یا لینک <code>https://t.me/mychannel</code>",
+                )
+                return
+            info = await bot_api_get_chat(ref)
+            title = (info or {}).get("title") or ref
+            cid = db.add_force_channel(ref, title=title)
+            if cid is None:
+                await bot_api_send(event.chat_id, "ℹ️ این کانال قبلاً اضافه شده است.")
+            else:
+                await bot_api_send(event.chat_id, f"✅ کانال «{db.escape_html(title)}» اضافه شد.")
+            await show_admin_force_join(event.chat_id)
+            return
+        if mode == "broadcast_msg":
+            bc_mode = ast_data.get("bc_mode", "copy")
+            total = len(db.get_broadcast_user_ids())
+            broadcast_state[user_id] = {
+                "from_chat_id": event.chat_id,
+                "msg_id": event.message.id,
+                "mode": bc_mode,
+            }
+            await bot_api_copy_or_forward(event.chat_id, event.chat_id, event.message.id, mode=bc_mode)
+            mode_fa = "فوروارد همگانی" if bc_mode == "forward" else "پیام همگانی (کپی)"
+            await bot_api_send(
+                event.chat_id,
+                (
+                    "📣 <b>تأیید ارسال همگانی</b>\n\n"
+                    f"▫️ حالت: {mode_fa}\n"
+                    f"▫️ تعداد گیرندگان: <i>{db.fa_num(total)}</i> نفر\n\n"
+                    "پیش‌نمایش بالا برای همه ارسال شود؟"
+                ),
+                reply_markup=_make_inline([
+                    [
+                        {"text": "✅ تأیید و ارسال", "callback_data": "adm_bc_confirm", "style": "success"},
+                        {"text": "🛑 انصراف", "callback_data": "adm_bc_cancel", "style": "danger"},
+                    ]
+                ]),
+            )
+            return
+
+    if user_id in edit_state:
+        est = edit_state.pop(user_id)
+        pk = (est["chat_id"], est["msg_id"])
+        info = pending_files.get(pk)
+        if not info or int(info.get("user_id") or 0) != int(user_id):
+            await bot_api_send(event.chat_id, "⏱ اطلاعات فایل منقضی شده است.")
+            return
+        if est["mode"] == "name":
+            old_name = info.get("file_name") or "file"
+            old_ext = Path(old_name).suffix
+            new_name = db.safe_filename(text)
+            if old_ext and not Path(new_name).suffix:
+                new_name = f"{new_name}{old_ext}"
+            info["file_name"] = new_name
+            await bot_api_send(event.chat_id, f"✅ نام فایل تغییر کرد: <code>{db.escape_html(new_name)}</code>")
+        else:
+            info["caption"] = "" if text == "-" else text[:1024]
+            await bot_api_send(event.chat_id, "✅ کپشن فایل به‌روز شد." if info["caption"] else "✅ کپشن فایل پاک شد.")
+        info["created_at"] = time.time()
+        is_zip = Path(info["file_name"]).suffix.lower() == ".zip"
+        await bot_api_edit(
+            est["chat_id"],
+            est["confirm_msg_id"],
+            _build_send_confirm_text(info),
+            reply_markup=get_send_confirm_kb(
+                est["msg_id"], int(info["file_size"]),
+                info["zip_enabled"], info["split_enabled"], int(info["split_part_mb"]), is_zip,
+                safe_mode=bool(info.get("safe_mode", False)),
+            ),
         )
         return
 
@@ -2924,6 +3453,220 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         await _abort_login_if_active(user_id)
         await bot_api_delete(event.chat_id, message.id)
         await show_admin_panel(event.chat_id)
+        return
+
+    if data == "check_force_join":
+        missing = await check_force_join_missing(user_id)
+        if missing:
+            await _ans("هنوز در همه‌ی کانال‌ها عضو نشده‌اید.", alert=True)
+            await send_force_join_prompt(event.chat_id, missing, edit_msg_id=message.id)
+            return
+        await _ans("✅ عضویت تأیید شد")
+        await bot_api_edit(
+            event.chat_id,
+            message.id,
+            _main_menu_text(),
+            reply_markup=get_main_keyboard(is_admin),
+        )
+        return
+
+    if data.startswith("edit_file_name:") or data.startswith("edit_file_cap:"):
+        try:
+            original_msg_id = int(data.split(":", 1)[1])
+        except Exception:
+            await _ans("خطا", alert=True)
+            return
+        pk = (event.chat_id, original_msg_id)
+        info = pending_files.get(pk)
+        if not info or int(info.get("user_id") or 0) != int(user_id):
+            await _ans("اطلاعات فایل منقضی شده است.", alert=True)
+            return
+        mode = "name" if data.startswith("edit_file_name:") else "caption"
+        edit_state[user_id] = {
+            "mode": mode,
+            "chat_id": event.chat_id,
+            "msg_id": original_msg_id,
+            "confirm_msg_id": message.id,
+        }
+        await _ans()
+        prompt = (
+            "✏️ نام جدید فایل را بفرستید (یا «انصراف»):"
+            if mode == "name"
+            else "📝 کپشن دلخواه را بفرستید (برای حذف کپشن <code>-</code> بفرستید، یا «انصراف»):"
+        )
+        await bot_api_send(event.chat_id, prompt)
+        return
+
+    if data.startswith("adm_set_max_file:"):
+        if not is_admin:
+            await _ans("دسترسی ندارید.", alert=True)
+            return
+        try:
+            mb = int(data.split(":", 1)[1])
+        except Exception:
+            await _ans("مقدار نامعتبر است.", alert=True)
+            return
+        if mb not in (0, 100, 500, 1000):
+            await _ans("مقدار نامعتبر است.", alert=True)
+            return
+        db.set_global_setting("global_max_file_mb", str(mb))
+        await _ans("ذخیره شد")
+        await show_admin_settings(event.chat_id, edit_msg_id=message.id)
+        return
+
+    if data.startswith("adm_set_quota:"):
+        if not is_admin:
+            await _ans("دسترسی ندارید.", alert=True)
+            return
+        try:
+            mb = int(data.split(":", 1)[1])
+        except Exception:
+            await _ans("مقدار نامعتبر است.", alert=True)
+            return
+        if mb not in (0, 500, 1000, 3000):
+            await _ans("مقدار نامعتبر است.", alert=True)
+            return
+        db.set_global_setting("global_daily_quota_mb", str(mb))
+        await _ans("ذخیره شد")
+        await show_admin_settings(event.chat_id, edit_msg_id=message.id)
+        return
+
+    if data == "adm_fj_toggle":
+        if not is_admin:
+            await _ans("دسترسی ندارید.", alert=True)
+            return
+        s = db.get_global_settings()
+        db.set_global_setting("global_force_join_enabled", "0" if s["force_join_enabled"] else "1")
+        await _ans("ذخیره شد")
+        await show_admin_force_join(event.chat_id, edit_msg_id=message.id)
+        return
+
+    if data == "adm_fj_add":
+        if not is_admin:
+            await _ans("دسترسی ندارید.", alert=True)
+            return
+        admin_input_state[user_id] = {"mode": "add_channel"}
+        await _ans()
+        await bot_api_send(
+            event.chat_id,
+            "➕ یوزرنیم یا لینک کانال را بفرستید (مثلاً <code>@mychannel</code>). ربات باید ادمین کانال باشد.\nبرای لغو «انصراف» بفرستید.",
+        )
+        return
+
+    if data.startswith("adm_fj_ch_toggle:"):
+        if not is_admin:
+            await _ans("دسترسی ندارید.", alert=True)
+            return
+        try:
+            cid = int(data.split(":", 1)[1])
+        except Exception:
+            await _ans("خطا", alert=True)
+            return
+        db.toggle_force_channel(cid)
+        await _ans("ذخیره شد")
+        await show_admin_force_join(event.chat_id, edit_msg_id=message.id)
+        return
+
+    if data.startswith("adm_fj_move:"):
+        if not is_admin:
+            await _ans("دسترسی ندارید.", alert=True)
+            return
+        parts = data.split(":")
+        try:
+            cid = int(parts[1])
+            direction = parts[2]
+        except Exception:
+            await _ans("خطا", alert=True)
+            return
+        db.move_force_channel(cid, direction)
+        await _ans("ترتیب تغییر کرد")
+        await show_admin_force_join(event.chat_id, edit_msg_id=message.id)
+        return
+
+    if data.startswith("adm_fj_del:"):
+        if not is_admin:
+            await _ans("دسترسی ندارید.", alert=True)
+            return
+        try:
+            cid = int(data.split(":", 1)[1])
+        except Exception:
+            await _ans("خطا", alert=True)
+            return
+        db.delete_force_channel(cid)
+        await _ans("کانال حذف شد")
+        await show_admin_force_join(event.chat_id, edit_msg_id=message.id)
+        return
+
+    if data == "adm_add_admin":
+        if not is_admin:
+            await _ans("دسترسی ندارید.", alert=True)
+            return
+        admin_input_state[user_id] = {"mode": "add_admin"}
+        await _ans()
+        await bot_api_send(event.chat_id, "➕ آیدی عددی تلگرام ادمین جدید را بفرستید (یا «انصراف»):")
+        return
+
+    if data.startswith("adm_del_admin:"):
+        if not is_admin:
+            await _ans("دسترسی ندارید.", alert=True)
+            return
+        try:
+            target_uid = int(data.split(":", 1)[1])
+        except Exception:
+            await _ans("خطا", alert=True)
+            return
+        if target_uid in ENV_ADMIN_IDS:
+            await _ans("امکان حذف مالک اصلی وجود ندارد.", alert=True)
+            return
+        db.remove_db_admin(target_uid)
+        await _ans("ادمین حذف شد")
+        await show_admin_admins(event.chat_id, edit_msg_id=message.id)
+        return
+
+    if data.startswith("adm_bc_mode:"):
+        if not is_admin:
+            await _ans("دسترسی ندارید.", alert=True)
+            return
+        if _broadcast_running:
+            await _ans("یک ارسال همگانی در حال اجراست.", alert=True)
+            return
+        bc_mode = "forward" if data.endswith(":forward") else "copy"
+        admin_input_state[user_id] = {"mode": "broadcast_msg", "bc_mode": bc_mode}
+        await _ans()
+        label = "فوروارد" if bc_mode == "forward" else "پیام"
+        await bot_api_send(event.chat_id, f"📣 حالا {label} مورد نظر را بفرستید (متن یا فایل/مدیا). برای لغو «انصراف» بفرستید.")
+        return
+
+    if data == "adm_bc_cancel":
+        if not is_admin:
+            await _ans("دسترسی ندارید.", alert=True)
+            return
+        broadcast_state.pop(user_id, None)
+        await _ans("لغو شد")
+        await bot_api_edit(event.chat_id, message.id, "🛑 ارسال همگانی لغو شد.", reply_markup=_empty_inline())
+        return
+
+    if data == "adm_bc_confirm":
+        if not is_admin:
+            await _ans("دسترسی ندارید.", alert=True)
+            return
+        if _broadcast_running:
+            await _ans("یک ارسال همگانی در حال اجراست.", alert=True)
+            return
+        bc = broadcast_state.pop(user_id, None)
+        if not bc:
+            await _ans("پیام همگانی پیدا نشد.", alert=True)
+            return
+        await _ans("ارسال شروع شد")
+        await bot_api_edit(
+            event.chat_id,
+            message.id,
+            "📣 <b>ارسال همگانی شروع شد...</b>",
+            reply_markup=_empty_inline(),
+        )
+        asyncio.create_task(
+            _run_broadcast_task(event.chat_id, bc["from_chat_id"], bc["msg_id"], bc["mode"], message.id)
+        )
         return
 
     # ─── Informational alerts ───

@@ -45,6 +45,9 @@ DEFAULT_SETTINGS = {
     "global_uploads_paused": "0",
     "global_dl_speed_limit_mbs": "0",
     "global_upload_timeout_sec": "60",
+    "global_force_join_enabled": "0",
+    "global_max_file_mb": "0",
+    "global_daily_quota_mb": "0",
 }
 
 
@@ -409,6 +412,23 @@ def init_db() -> None:
         _ensure_column(conn, "tasks", "zip_password", "TEXT NOT NULL DEFAULT ''")
 
         conn.execute("""
+            CREATE TABLE IF NOT EXISTS admins (
+                user_id    INTEGER PRIMARY KEY,
+                added_by   INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS force_channels (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                channel_ref TEXT UNIQUE NOT NULL,
+                title       TEXT NOT NULL DEFAULT '',
+                sort_order  INTEGER NOT NULL DEFAULT 0,
+                is_enabled  INTEGER NOT NULL DEFAULT 1,
+                created_at  REAL NOT NULL
+            )
+        """)
+        conn.execute("""
             CREATE INDEX IF NOT EXISTS idx_tasks_status_queued
             ON tasks(status, queued_at, id)
         """)
@@ -438,6 +458,14 @@ def get_global_settings() -> Dict[str, Any]:
         ul_timeout = min(max(int(raw["global_upload_timeout_sec"]), 30), 300)
     except Exception:
         ul_timeout = 60
+    try:
+        max_file_mb = max(int(raw["global_max_file_mb"]), 0)
+    except Exception:
+        max_file_mb = 0
+    try:
+        daily_quota_mb = max(int(raw["global_daily_quota_mb"]), 0)
+    except Exception:
+        daily_quota_mb = 0
     return {
         "zip_enabled": raw["global_zip_enabled"] == "1",
         "split_enabled": raw["global_split_enabled"] == "1",
@@ -445,6 +473,9 @@ def get_global_settings() -> Dict[str, Any]:
         "uploads_paused": raw["global_uploads_paused"] == "1",
         "dl_speed_limit_mbs": dl_limit_mbs,
         "upload_timeout_sec": ul_timeout,
+        "force_join_enabled": raw["global_force_join_enabled"] == "1",
+        "max_file_mb": max_file_mb,
+        "daily_quota_mb": daily_quota_mb,
     }
 
 
@@ -500,6 +531,135 @@ def are_uploads_paused() -> bool:
             "SELECT value FROM settings WHERE key = 'global_uploads_paused'"
         ).fetchone()
     return bool(row and row["value"] == "1")
+
+
+# ─── Admins management ───────────────────────────────────────────────────────
+
+def get_db_admins() -> List[Dict[str, Any]]:
+    with _ro() as conn:
+        rows = conn.execute(
+            "SELECT user_id, added_by, created_at FROM admins ORDER BY created_at ASC, user_id ASC"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_db_admin_ids() -> Set[int]:
+    with _ro() as conn:
+        rows = conn.execute("SELECT user_id FROM admins").fetchall()
+    return {int(r["user_id"]) for r in rows}
+
+
+def add_db_admin(user_id: int, added_by: int = 0) -> bool:
+    now = time.time()
+    with _tx() as conn:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO admins(user_id, added_by, created_at) VALUES(?, ?, ?)",
+            (int(user_id), int(added_by), now),
+        )
+        return cur.rowcount > 0
+
+
+def remove_db_admin(user_id: int) -> bool:
+    with _tx() as conn:
+        cur = conn.execute("DELETE FROM admins WHERE user_id = ?", (int(user_id),))
+        return cur.rowcount > 0
+
+
+# ─── Force-join channels management ──────────────────────────────────────────
+
+def get_force_channels(only_enabled: bool = False) -> List[Dict[str, Any]]:
+    sql = "SELECT id, channel_ref, title, sort_order, is_enabled, created_at FROM force_channels"
+    if only_enabled:
+        sql += " WHERE is_enabled = 1"
+    sql += " ORDER BY sort_order ASC, id ASC"
+    with _ro() as conn:
+        rows = conn.execute(sql).fetchall()
+    return [dict(r) for r in rows]
+
+
+def add_force_channel(channel_ref: str, title: str = "") -> Optional[int]:
+    ref = (channel_ref or "").strip()
+    if not ref:
+        return None
+    now = time.time()
+    with _tx() as conn:
+        existing = conn.execute(
+            "SELECT id FROM force_channels WHERE LOWER(channel_ref) = LOWER(?)",
+            (ref,),
+        ).fetchone()
+        if existing is not None:
+            return None
+        max_row = conn.execute("SELECT COALESCE(MAX(sort_order), 0) AS m FROM force_channels").fetchone()
+        next_order = int(max_row["m"]) + 1 if max_row else 1
+        cur = conn.execute(
+            """
+            INSERT INTO force_channels(channel_ref, title, sort_order, is_enabled, created_at)
+            VALUES(?, ?, ?, 1, ?)
+            """,
+            (ref, (title or ref).strip()[:80], next_order, now),
+        )
+        return int(cur.lastrowid)
+
+
+def toggle_force_channel(channel_id: int) -> Optional[bool]:
+    with _tx() as conn:
+        row = conn.execute("SELECT is_enabled FROM force_channels WHERE id = ?", (int(channel_id),)).fetchone()
+        if row is None:
+            return None
+        new_val = 0 if row["is_enabled"] else 1
+        conn.execute("UPDATE force_channels SET is_enabled = ? WHERE id = ?", (new_val, int(channel_id)))
+        return bool(new_val)
+
+
+def delete_force_channel(channel_id: int) -> bool:
+    with _tx() as conn:
+        cur = conn.execute("DELETE FROM force_channels WHERE id = ?", (int(channel_id),))
+        return cur.rowcount > 0
+
+
+def move_force_channel(channel_id: int, direction: str) -> bool:
+    """Moves a force-join channel 'up' or 'down' in sort order."""
+    with _tx() as conn:
+        rows = conn.execute(
+            "SELECT id, sort_order FROM force_channels ORDER BY sort_order ASC, id ASC"
+        ).fetchall()
+        ids = [int(r["id"]) for r in rows]
+        if int(channel_id) not in ids:
+            return False
+        idx = ids.index(int(channel_id))
+        swap_idx = idx - 1 if direction == "up" else idx + 1
+        if swap_idx < 0 or swap_idx >= len(ids):
+            return False
+        ids[idx], ids[swap_idx] = ids[swap_idx], ids[idx]
+        for order, cid in enumerate(ids, start=1):
+            conn.execute("UPDATE force_channels SET sort_order = ? WHERE id = ?", (order, cid))
+        return True
+
+
+# ─── Quotas & broadcast helpers ──────────────────────────────────────────────
+
+def get_user_daily_used_bytes(user_id: int, window_seconds: int = 86400) -> int:
+    cutoff = time.time() - max(int(window_seconds), 60)
+    with _ro() as conn:
+        row = conn.execute(
+            """
+            SELECT COALESCE(SUM(CASE WHEN original_size > 0 THEN original_size ELSE file_size END), 0) AS used
+            FROM tasks
+            WHERE user_id = ?
+              AND created_at >= ?
+              AND status IN ('waiting_download', 'downloading', 'queued', 'uploading', 'done')
+            """,
+            (int(user_id), cutoff),
+        ).fetchone()
+    return int(row["used"]) if row else 0
+
+
+def get_broadcast_user_ids() -> List[int]:
+    with _ro() as conn:
+        rows = conn.execute(
+            "SELECT user_id FROM users WHERE is_banned = 0 ORDER BY last_seen DESC"
+        ).fetchall()
+    return [int(r["user_id"]) for r in rows]
 
 
 # ─── Users management ────────────────────────────────────────────────────────
