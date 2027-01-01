@@ -297,7 +297,7 @@ def _patch_rubpy_upload(rub_client) -> None:
         file,
         mime=None,
         file_name=None,
-        chunk=2 * 1024 * 1024,
+        chunk=1 * 1024 * 1024,
         callback=None,
         max_retries=2,
         backoff=1.5,
@@ -457,6 +457,7 @@ def _build_part_zip(
     part_index: int,
     slice_bytes: int,
     total_size: int,
+    zip_password: str = "",
 ) -> int:
     start = (part_index - 1) * slice_bytes
     remaining = min(slice_bytes, max(total_size - start, 0))
@@ -476,19 +477,39 @@ def _build_part_zip(
     if part_zip_path.exists():
         part_zip_path.unlink(missing_ok=True)
 
-    with open(source_path, "rb") as src, zipfile.ZipFile(
-        part_zip_path, mode="w", compression=zipfile.ZIP_STORED, allowZip64=True
-    ) as zf:
-        src.seek(start)
-        with zf.open(inner_member_name, mode="w", force_zip64=False) as dst:
-            while remaining > 0:
-                if _shutdown:
-                    raise _WorkerShutdown()
-                chunk = src.read(min(COPY_BUF_SIZE, remaining))
-                if not chunk:
-                    break
-                dst.write(chunk)
-                remaining -= len(chunk)
+    if zip_password:
+        try:
+            import pyzipper
+        except ImportError:
+            raise RuntimeError("pyzipper is required for Safe Mode encrypted ZIP.")
+        with open(source_path, "rb") as src, pyzipper.AESZipFile(
+            part_zip_path, mode="w", compression=zipfile.ZIP_STORED, encryption=pyzipper.WZ_AES, allowZip64=True
+        ) as zf:
+            zf.setpassword(zip_password.encode("utf-8"))
+            src.seek(start)
+            with zf.open(inner_member_name, mode="w", force_zip64=False) as dst:
+                while remaining > 0:
+                    if _shutdown:
+                        raise _WorkerShutdown()
+                    chunk = src.read(min(COPY_BUF_SIZE, remaining))
+                    if not chunk:
+                        break
+                    dst.write(chunk)
+                    remaining -= len(chunk)
+    else:
+        with open(source_path, "rb") as src, zipfile.ZipFile(
+            part_zip_path, mode="w", compression=zipfile.ZIP_STORED, allowZip64=True
+        ) as zf:
+            src.seek(start)
+            with zf.open(inner_member_name, mode="w", force_zip64=False) as dst:
+                while remaining > 0:
+                    if _shutdown:
+                        raise _WorkerShutdown()
+                    chunk = src.read(min(COPY_BUF_SIZE, remaining))
+                    if not chunk:
+                        break
+                    dst.write(chunk)
+                    remaining -= len(chunk)
 
     size = part_zip_path.stat().st_size
     if size <= 0:
@@ -656,6 +677,8 @@ def process_task(task: Dict[str, Any]) -> None:
     db_total_parts = max(int(task.get("total_parts") or 1), 1)
     original_size = int(task.get("original_size") or 0)
     zip_enabled_flag = bool(task.get("zip_enabled"))
+    safe_mode_flag = bool(task.get("safe_mode"))
+    zip_password = str(task.get("zip_password") or "") if safe_mode_flag else ""
     split_enabled_flag = bool(task.get("split_enabled"))
     split_part_mb_cfg = int(task.get("split_part_mb") or db.DEFAULT_SPLIT_PART_MB)
     total_ul_duration = float(task.get("ul_duration") or 0.0)
@@ -795,6 +818,7 @@ def process_task(task: Dict[str, Any]) -> None:
                         part_index=part_idx,
                         slice_bytes=slice_bytes,
                         total_size=file_size,
+                        zip_password=zip_password,
                     )
                     upload_path = temp_part_zip
                     cap_head = (
@@ -931,6 +955,11 @@ def process_task(task: Dict[str, Any]) -> None:
                 )
                 else ""
             )
+            password_line = (
+                f"\n\n▫️ رمز ZIP (Safe Mode): <code>{db.escape_html(zip_password)}</code>"
+                if (safe_mode_flag and zip_password)
+                else ""
+            )
             _tg_api_edit(
                 chat_id,
                 status_msg_id,
@@ -940,7 +969,7 @@ def process_task(task: Dict[str, Any]) -> None:
                     f"▫️ فایل: <code>{db.escape_html(display_name)}</code>\n"
                     f"▫️ حجم: <i>{size_line}</i>{parts_line}\n\n"
                     f"▫️ زمان: {db.format_duration_fa(total_ul_duration)}\n"
-                    f"▫️ سرعت میانگین: <i>{db.format_speed(avg_spd)}</i>{compressed_note}"
+                    f"▫️ سرعت میانگین: <i>{db.format_speed(avg_spd)}</i>{password_line}{compressed_note}"
                 ),
                 reply_markup=_empty_inline_markup(),
                 important=True,

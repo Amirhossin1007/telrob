@@ -341,6 +341,8 @@ def init_db() -> None:
                 target_display   TEXT NOT NULL DEFAULT 'Saved Messages',
                 user_session     TEXT NOT NULL DEFAULT '',
                 zip_enabled      INTEGER NOT NULL DEFAULT 1,
+                safe_mode        INTEGER NOT NULL DEFAULT 0,
+                zip_password     TEXT NOT NULL DEFAULT '',
                 split_enabled    INTEGER NOT NULL DEFAULT 0,
                 split_part_mb    INTEGER NOT NULL DEFAULT 95,
                 split_part_bytes INTEGER NOT NULL DEFAULT 0,
@@ -383,6 +385,8 @@ def init_db() -> None:
         _ensure_column(conn, "tasks", "delete_requested", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "tasks", "error_code", "TEXT")
         _ensure_column(conn, "tasks", "original_size", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(conn, "tasks", "safe_mode", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(conn, "tasks", "zip_password", "TEXT NOT NULL DEFAULT ''")
 
         conn.execute("""
             CREATE INDEX IF NOT EXISTS idx_tasks_status_queued
@@ -597,6 +601,8 @@ def create_or_replace_task(
     total_parts: int,
     status_msg_id: Optional[int] = None,
     replace_existing: bool = False,
+    safe_mode: bool = False,
+    zip_password: str = "",
 ) -> Tuple[Optional[int], Optional[Dict[str, Any]]]:
     now = time.time()
     clean_name = safe_filename(file_name)
@@ -654,11 +660,11 @@ def create_or_replace_task(
                 user_id, chat_id, original_msg_id, status_msg_id,
                 file_name, caption, original_size, file_size,
                 rubika_target, target_display, user_session,
-                zip_enabled, split_enabled, split_part_mb,
+                zip_enabled, safe_mode, zip_password, split_enabled, split_part_mb,
                 split_part_bytes, total_parts, uploaded_parts, current_part, failed_part,
                 parts_state_json, status, created_at
             )
-            VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'me', 'Saved Messages', ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, 'waiting_download', ?)
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'me', 'Saved Messages', ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, 'waiting_download', ?)
             """,
             (
                 int(user_id),
@@ -671,6 +677,8 @@ def create_or_replace_task(
                 int(file_size or 0),
                 user_session or "",
                 1 if zip_enabled else 0,
+                1 if safe_mode else 0,
+                str(zip_password or ""),
                 1 if split_enabled else 0,
                 int(split_part_mb or DEFAULT_SPLIT_PART_MB),
                 int(split_part_bytes or 0),

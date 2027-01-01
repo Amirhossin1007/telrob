@@ -14,7 +14,9 @@ Telegram-to-Rubika relay bot:
 import asyncio
 import json
 import os
+import secrets
 import shutil
+import string
 import time
 import zipfile
 from collections import deque
@@ -501,9 +503,20 @@ def _get_disk_free_line() -> str:
 
 # ─── Smart ZIP packaging ─────────────────────────────────────────────────────
 
-def _create_zip_sync(source_path: Path, zip_path: Path, arc_name: str, task_id: int) -> Path:
+def _generate_zip_password(length: int = 8) -> str:
+    alphabet = string.ascii_letters + string.digits
+    return "".join(secrets.choice(alphabet) for _ in range(length))
+
+
+def _create_zip_sync(
+    source_path: Path,
+    zip_path: Path,
+    arc_name: str,
+    task_id: int,
+    zip_password: str = "",
+) -> Path:
     ext = source_path.suffix.lower()
-    if ext == ".zip":
+    if ext == ".zip" and not zip_password:
         if source_path != zip_path:
             source_path.replace(zip_path)
         return zip_path
@@ -516,21 +529,44 @@ def _create_zip_sync(source_path: Path, zip_path: Path, arc_name: str, task_id: 
         compresslevel = 1
 
     zip_path.unlink(missing_ok=True)
-    with zipfile.ZipFile(
-        zip_path,
-        mode="w",
-        compression=compression,
-        compresslevel=compresslevel,
-        allowZip64=True,
-    ) as zf, open(source_path, "rb") as src:
-        with zf.open(arc_name, mode="w", force_zip64=True) as dst:
-            while True:
-                if db.is_cancel_requested(task_id):
-                    raise InterruptedError("Cancelled during zip packaging.")
-                chunk = src.read(ZIP_COPY_BUF)
-                if not chunk:
-                    break
-                dst.write(chunk)
+    if zip_password:
+        try:
+            import pyzipper
+        except ImportError:
+            raise OSError("pyzipper is required for Safe Mode encrypted ZIP.")
+        with pyzipper.AESZipFile(
+            zip_path,
+            mode="w",
+            compression=compression,
+            compresslevel=compresslevel,
+            encryption=pyzipper.WZ_AES,
+            allowZip64=True,
+        ) as zf, open(source_path, "rb") as src:
+            zf.setpassword(zip_password.encode("utf-8"))
+            with zf.open(arc_name, mode="w", force_zip64=True) as dst:
+                while True:
+                    if db.is_cancel_requested(task_id):
+                        raise InterruptedError("Cancelled during zip packaging.")
+                    chunk = src.read(ZIP_COPY_BUF)
+                    if not chunk:
+                        break
+                    dst.write(chunk)
+    else:
+        with zipfile.ZipFile(
+            zip_path,
+            mode="w",
+            compression=compression,
+            compresslevel=compresslevel,
+            allowZip64=True,
+        ) as zf, open(source_path, "rb") as src:
+            with zf.open(arc_name, mode="w", force_zip64=True) as dst:
+                while True:
+                    if db.is_cancel_requested(task_id):
+                        raise InterruptedError("Cancelled during zip packaging.")
+                    chunk = src.read(ZIP_COPY_BUF)
+                    if not chunk:
+                        break
+                    dst.write(chunk)
 
     source_path.unlink(missing_ok=True)
     return zip_path
@@ -609,6 +645,7 @@ def get_send_confirm_kb(
     split_enabled: bool,
     part_mb: int,
     is_already_zip: bool,
+    safe_mode: bool = False,
 ) -> dict:
     rows = [
         [{"text": "☁️ شروع دانلود و ارسال", "callback_data": f"send_save:{original_msg_id}", "style": "success"}],
@@ -619,6 +656,9 @@ def get_send_confirm_kb(
     else:
         z_label = "🗜 فشرده‌سازی ZIP: روشن" if zip_enabled else "🗜 فشرده‌سازی ZIP: خاموش"
         rows.append([{"text": z_label, "callback_data": f"toggle_file_zip:{original_msg_id}"}])
+
+    safe_label = "🔐 Safe Mode (ZIP رمزدار): روشن" if safe_mode else "🔐 Safe Mode (ZIP رمزدار): خاموش"
+    rows.append([{"text": safe_label, "callback_data": f"toggle_file_safe:{original_msg_id}"}])
 
     if file_size > db.AUTO_SPLIT_THRESHOLD_BYTES:
         rows.append([
@@ -748,6 +788,7 @@ def _build_send_confirm_text(file_info: Dict[str, Any]) -> str:
         "▫️ مقصد: سیو مسیج روبیکا",
         "",
         f"▫️ فشرده‌سازی: {compress_line}",
+        f"▫️ Safe Mode (رمزدار): {'روشن' if bool(file_info.get('safe_mode', False)) else 'خاموش'}",
     ]
 
     if file_size > db.AUTO_SPLIT_THRESHOLD_BYTES:
@@ -1584,6 +1625,8 @@ async def _run_single_download(task: Dict[str, Any]) -> None:
     file_name = task["file_name"]
     file_size = int(task.get("file_size") or 0)
     zip_enabled = bool(task.get("zip_enabled"))
+    safe_mode = bool(task.get("safe_mode"))
+    zip_password = str(task.get("zip_password") or "") if safe_mode else ""
     split_enabled = bool(task.get("split_enabled"))
     split_part_mb = int(task.get("split_part_mb") or db.DEFAULT_SPLIT_PART_MB)
     requested_slice = int(task.get("split_part_bytes") or 0)
@@ -1591,8 +1634,12 @@ async def _run_single_download(task: Dict[str, Any]) -> None:
     raw_stored_name = db.make_safe_stored_name(file_name, task_id)
     download_path = DOWNLOAD_DIR / raw_stored_name
     is_already_zip = Path(raw_stored_name).suffix.lower() == ".zip"
-    should_zip = zip_enabled and not is_already_zip
-    final_stored_name = f"{Path(raw_stored_name).stem}.zip" if should_zip else raw_stored_name
+    should_zip = (zip_enabled and not is_already_zip) or (safe_mode and not is_already_zip)
+    if safe_mode and is_already_zip:
+        final_stored_name = f"{Path(raw_stored_name).stem}_safe.zip"
+        should_zip = True
+    else:
+        final_stored_name = f"{Path(raw_stored_name).stem}.zip" if should_zip else raw_stored_name
     final_path = DOWNLOAD_DIR / final_stored_name
 
     db.set_task_file(task_id, raw_stored_name, str(download_path))
@@ -1770,8 +1817,17 @@ async def _run_single_download(task: Dict[str, Any]) -> None:
                     )
                 try:
                     loop = asyncio.get_running_loop()
+                    _, total_parts_est, _ = db.compute_split_plan(
+                        actual_path.stat().st_size, split_enabled, split_part_mb
+                    )
                     prepared_path = await loop.run_in_executor(
-                        None, _create_zip_sync, actual_path, final_path, db.safe_filename(file_name), task_id,
+                        None,
+                        _create_zip_sync,
+                        actual_path,
+                        final_path,
+                        db.safe_filename(file_name),
+                        task_id,
+                        zip_password if (safe_mode and total_parts_est <= 1) else "",
                     )
                     prepared_name = final_stored_name
                 except InterruptedError:
@@ -1917,6 +1973,8 @@ async def _start_or_prompt_replace(
 
     file_size = int(file_info.get("file_size") or 0)
     zip_on = bool(file_info.get("zip_enabled", False))
+    safe_on = bool(file_info.get("safe_mode", False))
+    zip_pw = _generate_zip_password() if safe_on else ""
     split_on = bool(file_info.get("split_enabled", False))
     part_mb = int(file_info.get("split_part_mb") or db.DEFAULT_SPLIT_PART_MB)
     slice_bytes, total_parts, _ = db.compute_split_plan(file_size, split_on, part_mb)
@@ -1936,6 +1994,8 @@ async def _start_or_prompt_replace(
         total_parts=total_parts,
         status_msg_id=status_msg_id,
         replace_existing=replace_existing,
+        safe_mode=safe_on,
+        zip_password=zip_pw,
     )
 
     if new_task_id is None and other_task is not None:
@@ -2552,6 +2612,7 @@ async def media_handler(event: events.NewMessage.Event):
             "user_id": user_id,
             "file_name": db.safe_filename(media_info["file_name"]),
             "zip_enabled": False if is_zip else bool(g["zip_enabled"]),
+            "safe_mode": False,
             "split_enabled": True if file_size > db.AUTO_SPLIT_THRESHOLD_BYTES else bool(g["split_enabled"]),
             "split_part_mb": int(g["split_part_mb"]),
             "created_at": time.time(),
@@ -2588,6 +2649,7 @@ async def media_handler(event: events.NewMessage.Event):
             file_info["split_enabled"],
             file_info["split_part_mb"],
             is_zip,
+            safe_mode=file_info["safe_mode"],
         )
         await bot_api_send(
             event.chat_id, text,
@@ -2848,6 +2910,32 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
             reply_markup=get_send_confirm_kb(
                 original_msg_id, int(info["file_size"]),
                 info["zip_enabled"], info["split_enabled"], int(info["split_part_mb"]), is_zip,
+                safe_mode=bool(info.get("safe_mode", False)),
+            ),
+        )
+        return
+
+    if data.startswith("toggle_file_safe:"):
+        try:
+            original_msg_id = int(data.split(":", 1)[1])
+        except Exception:
+            await _ans("خطا", alert=True)
+            return
+        info = pending_files.get((event.chat_id, original_msg_id))
+        if not info or int(info.get("user_id") or 0) != int(user_id):
+            await _ans("اطلاعات فایل منقضی شده است.", alert=True)
+            return
+        await _ans()
+        info["safe_mode"] = not bool(info.get("safe_mode", False))
+        info["created_at"] = time.time()
+        is_zip = Path(info["file_name"]).suffix.lower() == ".zip"
+        await bot_api_edit(
+            event.chat_id, message.id,
+            _build_send_confirm_text(info),
+            reply_markup=get_send_confirm_kb(
+                original_msg_id, int(info["file_size"]),
+                info["zip_enabled"], info["split_enabled"], int(info["split_part_mb"]), is_zip,
+                safe_mode=bool(info.get("safe_mode", False)),
             ),
         )
         return
@@ -2878,6 +2966,7 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
             reply_markup=get_send_confirm_kb(
                 original_msg_id, int(info["file_size"]),
                 info["zip_enabled"], info["split_enabled"], int(info["split_part_mb"]), is_zip,
+                safe_mode=bool(info.get("safe_mode", False)),
             ),
         )
         return

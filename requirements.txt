@@ -6,4 +6,5 @@ aiohttp
 aiofiles
 requests
 pycryptodome
+pyzipper
 rubpy==7.3.5
