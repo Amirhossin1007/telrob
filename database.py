@@ -350,11 +350,8 @@ def init_db() -> None:
                 stored_name      TEXT,
                 file_path        TEXT,
                 caption          TEXT NOT NULL DEFAULT '',
-                file_type        TEXT NOT NULL DEFAULT 'document',
                 original_size    INTEGER NOT NULL DEFAULT 0,
                 file_size        INTEGER NOT NULL DEFAULT 0,
-                rubika_target    TEXT NOT NULL DEFAULT 'me',
-                target_display   TEXT NOT NULL DEFAULT 'Saved Messages',
                 user_session     TEXT NOT NULL DEFAULT '',
                 zip_enabled      INTEGER NOT NULL DEFAULT 1,
                 safe_mode        INTEGER NOT NULL DEFAULT 0,
@@ -407,6 +404,16 @@ def init_db() -> None:
         _ensure_column(conn, "tasks", "safe_mode", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "tasks", "zip_password", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "tasks", "last_part_at", "REAL NOT NULL DEFAULT 0")
+        existing_task_cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()
+        }
+        for dead_col in ("file_type", "rubika_target", "target_display"):
+            if dead_col in existing_task_cols:
+                try:
+                    conn.execute(f"ALTER TABLE tasks DROP COLUMN {dead_col}")
+                    print(f"[DB] Dropped unused column tasks.{dead_col}", flush=True)
+                except sqlite3.OperationalError:
+                    pass
 
         conn.execute("""
             CREATE TABLE IF NOT EXISTS admins (
@@ -926,12 +933,12 @@ def create_or_replace_task(
             INSERT INTO tasks(
                 user_id, chat_id, original_msg_id, status_msg_id,
                 file_name, caption, original_size, file_size,
-                rubika_target, target_display, user_session,
+                user_session,
                 zip_enabled, safe_mode, zip_password, split_enabled, split_part_mb,
                 split_part_bytes, total_parts, uploaded_parts, current_part, failed_part,
                 parts_state_json, status, created_at
             )
-            VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'me', 'Saved Messages', ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, 'waiting_download', ?)
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, 'waiting_download', ?)
             """,
             (
                 int(user_id),

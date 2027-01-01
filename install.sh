@@ -186,6 +186,13 @@ state_summary() {
 # ---------- install ----------
 
 install_packages() {
+  if command -v python3 >/dev/null 2>&1 \
+    && command -v git >/dev/null 2>&1 \
+    && command -v curl >/dev/null 2>&1 \
+    && python3 -c "import venv, ensurepip" >/dev/null 2>&1; then
+    ok "System packages already installed"
+    return 0
+  fi
   info "Installing system packages..."
   if ! command -v apt-get >/dev/null 2>&1; then
     err "This script only supports Debian/Ubuntu."
@@ -200,15 +207,31 @@ install_packages() {
 }
 
 setup_venv() {
+  local req_file="$APP_DIR/requirements.txt"
+  local stamp_file="$VENV_DIR/.requirements.sha256"
+  local want_hash="" have_hash=""
+  if command -v sha256sum >/dev/null 2>&1 && [[ -f "$req_file" ]]; then
+    want_hash="$(sha256sum "$req_file" | awk '{print $1}')"
+  fi
+  [[ -f "$stamp_file" ]] && have_hash="$(cat "$stamp_file" 2>/dev/null || true)"
+
+  if [[ -x "$VENV_DIR/bin/python" && -n "$want_hash" && "$want_hash" == "$have_hash" ]]; then
+    if "$VENV_DIR/bin/python" -c "from rubpy import Client; import telethon, cryptg, aiohttp, aiofiles, pyzipper" >/dev/null 2>&1; then
+      ok "Python packages already up to date (skipped reinstall)"
+      return 0
+    fi
+  fi
+
   info "Creating virtualenv and installing Python packages (this may take a few minutes)..."
   [[ -d "$VENV_DIR" ]] || python3 -m venv "$VENV_DIR" || { err "Could not create the virtualenv."; return 1; }
-  if "$VENV_DIR/bin/pip" install -q -U pip && "$VENV_DIR/bin/pip" install -q -r "$APP_DIR/requirements.txt"; then
+  if "$VENV_DIR/bin/pip" install -q -U pip && "$VENV_DIR/bin/pip" install -q -r "$req_file"; then
     ok "Python packages installed/updated"
   else
     err "Installing Python packages failed."
     return 1
   fi
   if "$VENV_DIR/bin/python" -c "from rubpy import Client" >/dev/null 2>&1; then
+    [[ -n "$want_hash" ]] && printf '%s\n' "$want_hash" > "$stamp_file"
     ok "rubpy $("$VENV_DIR/bin/python" -c 'import rubpy; print(rubpy.__version__)') is ready"
   else
     err "rubpy installed but cannot be imported."
@@ -241,9 +264,10 @@ ask_config() {
   done
 
   while true; do
-    read -rp "ADMIN_USER_ID (admin's numeric Telegram ID): " ADMIN_USER_ID
-    [[ "$ADMIN_USER_ID" =~ ^[0-9]+$ ]] && break
-    warn "ADMIN_USER_ID must be a number."
+    read -rp "ADMIN_USER_ID (numeric Telegram ID, comma-separated for multiple): " ADMIN_USER_ID
+    ADMIN_USER_ID="${ADMIN_USER_ID// /}"
+    [[ "$ADMIN_USER_ID" =~ ^[0-9]+(,[0-9]+)*$ ]] && break
+    warn "ADMIN_USER_ID must be a number or comma-separated numbers (e.g. 123456,789012)."
   done
 
   info "Checking the bot token..."
