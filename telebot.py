@@ -1074,25 +1074,13 @@ def _build_send_confirm_text(file_info: Dict[str, Any]) -> str:
         f"▫️ نام: <code>{db.escape_html(file_name)}</code>",
         f"▫️ حجم: <i>{db.format_size(file_size)}</i>",
         "▫️ مقصد: سیو مسیج روبیکا",
-        "",
-        f"▫️ فشرده‌سازی: {compress_line}",
-        f"▫️ رمزگذاری فایل: {'روشن' if bool(file_info.get('safe_mode', False)) else 'خاموش'}",
     ]
 
-    if file_size > db.AUTO_SPLIT_THRESHOLD_BYTES:
+    if total_parts > 1:
         summary = db.format_part_sizes_summary(part_sizes)
-        lines.append(f"▫️ پارت‌بندی: اجباری ({db.fa_num(total_parts)} پارت — بالای 99MB)")
-        lines.append(f"▫️ اندازه‌ی پارت‌ها: {summary}")
-        if zip_on and not is_zip and ext not in ALREADY_COMPRESSED_EXTS:
-            lines.extend(["", "اگر پس از فشرده‌سازی زیر 99MB شود، یک‌جا ارسال می‌شود."])
-        elif not zip_on:
-            lines.extend(["", "هر پارت به‌صورت فایل ZIP ارسال می‌شود."])
-    elif total_parts > 1:
-        summary = db.format_part_sizes_summary(part_sizes)
-        lines.append(f"▫️ پارت‌بندی: روشن ({db.fa_num(total_parts)} پارت)")
-        lines.append(f"▫️ اندازه‌ی پارت‌ها: {summary}")
-    else:
-        lines.append("▫️ پارت‌بندی: خاموش")
+        lines.extend(["", f"▫️ پارت‌ها: {db.fa_num(total_parts)} پارت ({summary})"])
+        if file_size > db.AUTO_SPLIT_THRESHOLD_BYTES and zip_on and not is_zip and ext not in ALREADY_COMPRESSED_EXTS:
+            lines.append("اگر پس از فشرده‌سازی زیر 99MB شود، یک‌جا ارسال می‌شود.")
 
     g = db.get_global_settings()
     ul_timeout = int(g.get("upload_timeout_sec") or 60)
@@ -1156,24 +1144,9 @@ def get_media_info(message: Message) -> Optional[Dict[str, Any]]:
 
 async def show_admin_settings(chat_id: int, edit_msg_id: Optional[int] = None) -> None:
     s = db.get_global_settings()
-    pause_text = "⏸ متوقف موقت" if s["uploads_paused"] else "▶️ فعال"
-    dl_limit = int(s.get("dl_speed_limit_mbs") or 0)
-    dl_limit_text = "نامحدود" if dl_limit == 0 else f"<i>{dl_limit}MB/s</i>"
-    ul_timeout = int(s.get("upload_timeout_sec") or 60)
-    max_file_mb = int(s.get("max_file_mb") or 0)
-    max_file_text = "نامحدود" if max_file_mb == 0 else f"<i>{max_file_mb}MB</i>"
-    quota_mb = int(s.get("daily_quota_mb") or 0)
-    quota_text = "نامحدود" if quota_mb == 0 else f"<i>{quota_mb}MB</i>"
     text = (
         "⚙️ <b>تنظیمات سیستم</b>\n\n"
-        f"▫️ فشرده‌سازی ZIP: {'روشن' if s['zip_enabled'] else 'خاموش'}\n"
-        f"▫️ پارت‌بندی (زیر 99MB): {'روشن' if s['split_enabled'] else 'خاموش'}\n"
-        f"▫️ اندازه‌ی پارت: <i>{s['split_part_mb']}MB</i>\n"
-        f"▫️ سقف سرعت دانلود: {dl_limit_text}\n"
-        f"▫️ مهلت آپلود هر پارت: <i>{ul_timeout}s</i>\n"
-        f"▫️ سقف حجم هر فایل: {max_file_text}\n"
-        f"▫️ سهمیه‌ی روزانه کاربر: {quota_text}\n"
-        f"▫️ وضعیت صف: {pause_text}\n\n"
+        "ترتیب ردیف‌ها: سایز پارت · سقف سرعت دانلود · مهلت آپلود · سقف حجم فایل · سهمیه‌ی روزانه\n"
         "فایل‌های بالای 99MB همیشه پارت‌بندی می‌شوند."
     )
     markup = get_admin_settings_kb(s)
@@ -1190,7 +1163,6 @@ async def show_admin_force_join(chat_id: int, edit_msg_id: Optional[int] = None)
     lines = [
         "🔐 <b>مدیریت جوین اجباری</b>",
         "",
-        f"▫️ وضعیت کلی: {'روشن' if enabled else 'خاموش'}",
         f"▫️ تعداد کانال‌ها: <i>{db.fa_num(len(channels))}</i>",
     ]
     rows = [
