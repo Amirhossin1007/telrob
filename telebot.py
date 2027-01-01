@@ -1072,7 +1072,7 @@ def _build_send_confirm_text(file_info: Dict[str, Any]) -> str:
         "<b>آماده‌سازی ارسال فایل</b>",
         "",
         f"▫️ نام: <code>{db.escape_html(file_name)}</code>",
-        f"▫️ حجم: <i>{db.format_size(file_size)}</i>",
+        f"▫️ حجم: {db.format_size(file_size)}",
         "▫️ مقصد: سیو مسیج روبیکا",
     ]
 
@@ -1416,7 +1416,7 @@ def _format_my_file_view(task: Optional[Dict[str, Any]], has_session: Optional[b
         "",
         f"▫️ کد: <code>#{tid}</code>",
         f"▫️ فایل: <code>{db.escape_html(nm)}</code>",
-        f"▫️ حجم: <i>{db.format_size(task.get('file_size', 0))}</i>",
+        f"▫️ حجم: {db.format_size(task.get('file_size', 0))}",
         f"▫️ وضعیت: {st_fa}",
     ]
     if st == "queued" and db.are_uploads_paused():
@@ -1553,7 +1553,7 @@ async def show_admin_user_detail(
         f"▫️ موفق: <i>{db.fa_num(u['done_cnt'])}</i> | ناموفق: <i>{db.fa_num(u['failed_cnt'])}</i> | لغو: <i>{db.fa_num(u['cancelled_cnt'])}</i>",
     ])
     if int(u.get("bytes_ul") or 0) > 0:
-        lines.append(f"▫️ حجم کل آپلود: <i>{db.format_size(u['bytes_ul'])}</i>")
+        lines.append(f"▫️ حجم کل آپلود: {db.format_size(u['bytes_ul'])}")
 
     rows = []
     active_task = u.get("active_task")
@@ -1673,7 +1673,7 @@ async def show_admin_task_detail(chat_id: int, task_id: int, edit_msg_id: Option
         "",
         f"▫️ کاربر: <code>{t['user_id']}</code>",
         f"▫️ نام: <code>{db.escape_html(nm)}</code>",
-        f"▫️ حجم: <i>{db.format_size(t.get('file_size', 0))}</i>",
+        f"▫️ حجم: {db.format_size(t.get('file_size', 0))}",
         f"▫️ وضعیت: {st_fa}",
     ]
     if total_parts > 1:
@@ -1734,8 +1734,8 @@ async def show_admin_stats(chat_id: int) -> None:
         f"▫️ کاربران: <i>{db.fa_num(s['total_users'])}</i> (مسدود: <i>{db.fa_num(s['banned_users'])}</i>)\n"
         f"▫️ موفق: <i>{db.fa_num(s['done'])}</i> | ناموفق: <i>{db.fa_num(s['failed'])}</i> | لغو: <i>{db.fa_num(s['cancelled'])}</i>\n"
         f"▫️ نرخ موفقیت: {rate}\n"
-        f"▫️ حجم کل آپلود: <i>{db.format_size(s['total_ul_bytes'])}</i>\n"
-        f"▫️ میانگین سرعت: <i>{avg_spd}</i>\n"
+        f"▫️ حجم کل آپلود: {db.format_size(s['total_ul_bytes'])}\n"
+        f"▫️ میانگین سرعت: {avg_spd}\n"
         f"▫️ {_get_disk_free_line().replace('💾 ', '')}\n\n"
         "<b>وضعیت صف</b>\n"
         f"▫️ در حال آپلود: <i>{db.fa_num(c['uploading'])}</i> | در صف: <i>{db.fa_num(c['queued'])}</i>\n"
@@ -1943,7 +1943,7 @@ def _format_queued_text(
         "",
         f"▫️ کد: <code>#{task_id}</code>",
         f"▫️ فایل: <code>{db.escape_html(display_name)}</code>",
-        f"▫️ حجم: <i>{db.format_size_with_compression(file_size, original_size, zip_enabled)}</i>",
+        f"▫️ حجم: {db.format_size_with_compression(file_size, original_size, zip_enabled)}",
         f"▫️ جایگاه: {pos_line}",
     ]
     if total_parts > 1 and slice_bytes > 0:
@@ -2061,8 +2061,8 @@ async def progress_display_task(
             "📥 <b>در حال دانلود از تلگرام</b>\n\n"
             f"▫️ کد: <code>#{task_id}</code>\n"
             f"▫️ فایل: <code>{db.escape_html(display_name)}</code>\n"
-            f"▫️ حجم: <i>{db.format_size(current)}</i> از <i>{db.format_size(total)}</i> ({pct_str}%)\n\n"
-            f"▫️ سرعت: <i>{speed_str}</i>\n"
+            f"▫️ حجم: {db.format_size(current)} از {db.format_size(total)} ({pct_str}%)\n\n"
+            f"▫️ سرعت: {speed_str}\n"
             f"▫️ باقی‌مانده: {time_str}\n"
             f"<code>{format_progress_bar(percent)}</code>"
         )
@@ -3182,7 +3182,7 @@ async def media_handler(event: events.NewMessage.Event):
             if max_file_mb > 0 and file_size > max_file_mb * 1000 * 1000:
                 await bot_api_send(
                     event.chat_id,
-                    f"⚠️ حجم این فایل (<i>{db.format_size(file_size)}</i>) از سقف مجاز (<i>{max_file_mb}MB</i>) بیشتر است.",
+                    f"⚠️ حجم این فایل ({db.format_size(file_size)}) از سقف مجاز ({max_file_mb}MB) بیشتر است.",
                     reply_to_message_id=event.message.id,
                 )
                 return
@@ -3197,8 +3197,8 @@ async def media_handler(event: events.NewMessage.Event):
                         (
                             "⚠️ <b>سهمیه‌ی روزانه شما کافی نیست</b>\n\n"
                             f"▫️ سهمیه روزانه: <i>{daily_quota_mb}MB</i>\n"
-                            f"▫️ مصرف ۲۴ ساعت اخیر: <i>{db.format_size(used)}</i>\n"
-                            f"▫️ باقی‌مانده: <i>{db.format_size(rem_bytes)}</i>"
+                            f"▫️ مصرف ۲۴ ساعت اخیر: {db.format_size(used)}\n"
+                            f"▫️ باقی‌مانده: {db.format_size(rem_bytes)}"
                         ),
                         reply_to_message_id=event.message.id,
                     )

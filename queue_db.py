@@ -194,8 +194,8 @@ def format_part_sizes_summary(part_sizes: List[int]) -> str:
     last = part_sizes[-1]
     full_count = len(part_sizes) - 1
     if all(sz == first for sz in part_sizes[:-1]):
-        return f"{fa_num(full_count)} × {format_size(first)} + P{len(part_sizes)}: {format_size(last)}"
-    return f"{fa_num(len(part_sizes))} پارت (حدود {format_size(first)}، آخری: {format_size(last)})"
+        return f"{full_count} × {format_size(first)} + P{len(part_sizes)}: {format_size(last)}"
+    return f"{len(part_sizes)} پارت (حدود {format_size(first)}، آخری: {format_size(last)})"
 
 
 # ─── Per-part state helpers ──────────────────────────────────────────────────
