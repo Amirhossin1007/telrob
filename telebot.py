@@ -796,9 +796,9 @@ def _force_join_markup(missing: List[Dict[str, Any]]) -> dict:
 
 async def send_force_join_prompt(chat_id: int, missing: List[Dict[str, Any]], edit_msg_id: Optional[int] = None) -> None:
     lines = [
-        "🔐 <b>عضویت در کانال‌های زیر الزامی است</b>",
+        "🔐 <b>عضویت در کانال‌ها</b>",
         "",
-        "برای استفاده از ربات ابتدا در کانال‌های زیر عضو شوید و سپس دکمه‌ی «عضو شدم» را بزنید:",
+        "برای استفاده از ربات، اول توی کانال‌های زیر عضو شو و بعد روی «عضو شدم» بزن:",
     ]
     for ch in missing:
         lines.append(f"▫️ {db.escape_html(ch.get('title') or ch['channel_ref'])}")
@@ -814,15 +814,17 @@ def _main_menu_text(has_session: bool = False) -> str:
     if not has_session:
         return (
             "درود 👋\n\n"
-            "برای انتقال فایل‌ها به سیو مسیج روبیکا، اول اکانت روبیکایت را ثبت کن.\n"
-            "روی «➕ ثبت اکانت روبیکا» بزن و وارد شو.\n\n"
-            "بعد از اتصال، هر فایلی بفرستی مستقیم به سیو مسیج روبیکات ارسال می‌شه."
+            "فایلت رو برام بفرست یا فوروارد کن تا مستقیم ببرمش توی سیو مسیج روبیکات.\n\n"
+            "▫️ برای ارسال، اول از دکمه زیر وارد اکانت روبیکای خودت شو تا بهش دسترسی داشته باشم.\n"
+            "▫️ بعد هر فایلی فرستادی، خودکار دانلود می‌شه و برات ارسال می‌کنم.\n\n"
+            'توسعه‌یافته توسط <a href="https://t.me/FSITPro">@FSITPro</a> - <a href="https://github.com/Amirhossin1007/tg2rb">GitHub</a>'
         )
     return (
         "درود 👋\n\n"
-        "همه‌چی آماده است 🚀\n"
-        "هر فایل، عکس، ویدیو یا صدایی رو همینجا بفرست یا فوروارد کن تا برات مستقیم به سیو مسیج روبیکا ارسال کنم.\n\n"
-        "فایل‌های بالای 99MB هم خودکار پارت‌بندی می‌شن."
+        "اکانت روبیکات متصله و همه‌چیز آماده‌ست.\n\n"
+        "▫️ کافیه فایلت رو بفرستی یا فوروارد کنی تا مستقیم ببرمش توی سیو مسیج روبیکات.\n"
+        "▫️ فایل‌های بالای 99MB به‌صورت خودکار پارت‌بندی می‌شن.\n\n"
+        'توسعه‌یافته توسط <a href="https://t.me/FSITPro">@FSITPro</a> - <a href="https://github.com/Amirhossin1007/tg2rb">GitHub</a>'
     )
 
 
@@ -1120,7 +1122,7 @@ def _build_send_confirm_text(file_info: Dict[str, Any]) -> str:
         summary = db.format_part_sizes_summary(part_sizes)
         lines.extend(["", f"▫️ پارت‌ها: {db.fa_num(total_parts)} پارت\n{summary}"])
         if force_split_on and file_size > db.AUTO_SPLIT_THRESHOLD_BYTES and zip_on and not is_zip and ext not in ALREADY_COMPRESSED_EXTS:
-            lines.append("اگر پس از فشرده‌سازی زیر 99MB شود، یک‌جا ارسال می‌شود.")
+            lines.append("اگه بعد از فشرده‌سازی زیر 99MB بشه، یک‌جا ارسال می‌شه.")
 
     ul_timeout = int(g.get("upload_timeout_sec") or 60)
     avg_ul_speed = db.get_avg_upload_speed()
@@ -1374,8 +1376,8 @@ async def _run_broadcast_task(admin_chat_id: int, from_chat_id: int, msg_id: int
 async def show_account_management(chat_id: int, user_id: int, edit_msg_id: Optional[int] = None) -> None:
     if not user_has_session(user_id):
         text = (
-            "👤 <b>مدیریت اکانت روبیکا</b>\n\n"
-            "هیچ اکانتی متصل نیست. برای شروع روی «افزودن اکانت» بزنید."
+            "👤 <b>اکانت روبیکا</b>\n\n"
+            "هنوز اکانتی متصل نکردی. برای شروع روی «افزودن اکانت» بزن."
         )
         markup = get_account_kb_none()
         if edit_msg_id:
@@ -1396,7 +1398,7 @@ async def show_account_management(chat_id: int, user_id: int, edit_msg_id: Optio
     cached_phone = (cached.get("rubika_phone") or "").strip()
     if cached_name or cached_phone:
         lines = [
-            "👤 <b>مدیریت اکانت روبیکا</b>",
+            "👤 <b>اکانت روبیکا</b>",
             "",
             "▫️ وضعیت: متصل",
         ]
@@ -1414,8 +1416,8 @@ async def show_account_management(chat_id: int, user_id: int, edit_msg_id: Optio
         return
 
     loading_text = (
-        "👤 <b>مدیریت اکانت روبیکا</b>\n\n"
-        "⏳ در حال دریافت اطلاعات اکانت از روبیکا..."
+        "👤 <b>اکانت روبیکا</b>\n\n"
+        "⏳ در حال گرفتن اطلاعات اکانت از روبیکا..."
         f"{saved_note}"
     )
     if edit_msg_id:
@@ -1449,20 +1451,20 @@ async def show_account_management(chat_id: int, user_id: int, edit_msg_id: Optio
             phone = db.escape_html(info.get("phone") or "")
             phone_line = f"\n📱 شماره: <code>{phone}</code>" if phone else ""
             final_text = (
-                "👤 <b>مدیریت اکانت روبیکا</b>\n\n"
-                "✅ وضعیت: متصل\n"
-                f"🏷 نام: {name}{phone_line}{saved_note}"
+                "👤 <b>اکانت روبیکا</b>\n\n"
+                "▫️ وضعیت: متصل\n"
+                f"▫️ نام: {name}{phone_line}{saved_note}"
             )
         elif timed_out:
             final_text = (
-                "👤 <b>مدیریت اکانت روبیکا</b>\n\n"
-                "⚠️ یک اکانت ثبت شده است، اما روبیکا فعلاً پاسخ نداد. کمی بعد دوباره امتحان کنید."
+                "👤 <b>اکانت روبیکا</b>\n\n"
+                "⚠️ اکانتت ثبت شده، ولی روبیکا فعلاً جواب نداد. یکم بعد دوباره امتحان کن."
                 f"{saved_note}"
             )
         else:
             final_text = (
-                "👤 <b>مدیریت اکانت روبیکا</b>\n\n"
-                "⚠️ یک اکانت ثبت شده است، اما دریافت اطلاعات ممکن نشد."
+                "👤 <b>اکانت روبیکا</b>\n\n"
+                "⚠️ اکانتت ثبت شده، ولی گرفتن اطلاعاتش فعلاً ممکن نشد."
                 f"{saved_note}"
             )
         await bot_api_edit(chat_id, msg_id, final_text, reply_markup=markup, important=True)
@@ -1494,19 +1496,19 @@ def _format_my_file_view(
     lines = ["📁 <b>فایل‌های من</b>", ""]
     if not history:
         c = db.get_queue_counts()
-        lines.append("هنوز فایلی ارسال نکرده‌اید.")
+        lines.append("هنوز فایلی ارسال نکردی.")
         lines.append(f"▫️ در صف کل سیستم: {db.fa_num(c['queued'] + c['uploading'])}")
         if has_session is False:
-            lines.append("▫️ اکانت روبیکا متصل نیست؛ از «👤 مدیریت اکانت» وارد شوید.")
+            lines.append("▫️ هنوز اکانت روبیکا متصل نیست؛ از «➕ ثبت اکانت روبیکا» وارد شو.")
     else:
         total_pages = max((total_tasks + page_size - 1) // page_size, 1)
         if not task:
             c = db.get_queue_counts()
-            lines.append(f"فایل فعالی ندارید · در صف سیستم: {db.fa_num(c['queued'] + c['uploading'])}")
+            lines.append(f"فایل فعالی نداری · در صف سیستم: {db.fa_num(c['queued'] + c['uploading'])}")
         else:
-            lines.append("فایل فعال در بالای لیست (آبی) قرار دارد.")
+            lines.append("فایل فعال بالای لیست (آبی) هست.")
         lines.append(f"صفحه {db.fa_num(page + 1)} از {db.fa_num(total_pages)} ({db.fa_num(total_tasks)} فایل)")
-        lines.append("\nبرای مشاهده‌ی جزئیات روی هر فایل بزنید:")
+        lines.append("\nبرای دیدن جزئیات، روی هر فایل بزن:")
 
         for h in history:
             tid = int(h["id"])
@@ -2163,10 +2165,10 @@ def _format_queued_text(
         and original_size > db.AUTO_SPLIT_THRESHOLD_BYTES
         and file_size < original_size
     ):
-        lines.extend(["", "پس از فشرده‌سازی زیر 99MB شد و یک‌جا ارسال می‌شود."])
+        lines.extend(["", "بعد از فشرده‌سازی زیر 99MB شد و یک‌جا ارسال می‌شه."])
     paused = db.are_uploads_paused() if uploads_paused is None else uploads_paused
     if paused:
-        lines.extend(["", "صف آپلود موقتاً متوقف است."])
+        lines.extend(["", "صف آپلود موقتاً متوقفه."])
     return "\n".join(lines)
 
 
@@ -2938,7 +2940,7 @@ async def handle_login_phone_input(event) -> None:
     if not phone:
         await bot_api_send(
             event.chat_id,
-            "⚠️ شماره واردشده معتبر نیست. لطفاً شماره‌ی موبایل ایرانی معتبر بفرستید.",
+            "⚠️ این شماره معتبر نیست. یه شماره‌ی موبایل ایرانی درست بفرست:",
             reply_markup=get_add_account_kb(),
         )
         return
@@ -2950,7 +2952,7 @@ async def handle_login_phone_input(event) -> None:
         return
     await bot_api_send(
         event.chat_id,
-        f"📱 شماره‌ی واردشده: <code>+{phone}</code>\n\nاین شماره درست است؟",
+        f"📱 شماره‌ای که زدی: <code>+{phone}</code>\n\nاین شماره درسته؟",
         reply_markup=get_phone_confirm_kb(),
     )
 
@@ -2979,10 +2981,10 @@ async def _proceed_send_otp(chat_id: int, user_id: int, phone: str) -> None:
             if status_msg_id:
                 await bot_api_edit(
                     chat_id, status_msg_id,
-                    f"🔐 این اکانت رمز دومرحله‌ای روبیکا دارد.{hint_line}\n\nلطفاً رمز را وارد کنید:",
+                    f"🔐 این اکانت رمز دومرحله‌ای روبیکا داره.{hint_line}\n\nلطفاً رمز رو وارد کن:",
                     reply_markup=_empty_inline(),
                 )
-            await bot_api_send(chat_id, "برای خروج، دکمه‌ی «انصراف» را بزنید.", reply_markup=get_login_cancel_kb())
+            await bot_api_send(chat_id, "اگه منصرف شدی روی «انصراف» بزن.", reply_markup=get_login_cancel_kb())
             return
 
         public_key, private_key = Crypto.create_keys()
@@ -2994,10 +2996,10 @@ async def _proceed_send_otp(chat_id: int, user_id: int, phone: str) -> None:
         if status_msg_id:
             await bot_api_edit(
                 chat_id, status_msg_id,
-                f"✅ کد تأیید به <code>+{phone}</code> ارسال شد.\n\nکد ۶ رقمی را وارد کنید:",
+                f"✅ کد تأیید به <code>+{phone}</code> ارسال شد.\n\nکد ۶ رقمی رو وارد کن:",
                 reply_markup=_empty_inline(),
             )
-        await bot_api_send(chat_id, "کد فقط باید ۶ رقم عددی باشد.", reply_markup=get_login_cancel_kb())
+        await bot_api_send(chat_id, "کد فقط ۶ رقم عددیه.", reply_markup=get_login_cancel_kb())
     except Exception as e:
         print(f"[Login] send_code failed for {user_id}: {e}", flush=True)
         login_state.pop(user_id, None)
@@ -3005,7 +3007,7 @@ async def _proceed_send_otp(chat_id: int, user_id: int, phone: str) -> None:
         if status_msg_id:
             await bot_api_edit(
                 chat_id, status_msg_id,
-                "❌ ارسال کد تأیید انجام نشد. کمی بعد دوباره امتحان کنید.",
+                "❌ کد تأیید ارسال نشد. یکم بعد دوباره امتحان کن.",
                 reply_markup=_empty_inline(),
             )
         await bot_api_send(chat_id, "↩️ به منوی اصلی برگشتید.", reply_markup=get_main_keyboard(is_admin_user(user_id), has_session=user_has_session(user_id)))
@@ -3262,9 +3264,9 @@ async def unknown_command_handler(event: events.NewMessage.Event):
                 event.chat_id,
                 (
                     "ℹ️ <b>راهنمای استفاده</b>\n\n"
-                    "• از «👤 مدیریت اکانت» اکانت روبیکای خود را متصل کنید.\n"
-                    "• هر فایل، عکس، ویدیو یا صدا را بفرستید تا به پیام‌های ذخیره‌شده‌ی روبیکا منتقل شود.\n"
-                    "• دستورهای سریع: /start ، /account ، /file ، /cancel ، /help"
+                    "▫️ اول از «➕ ثبت اکانت روبیکا» وارد اکانت خودت شو.\n"
+                    "▫️ بعد هر فایل، عکس، ویدیو یا صدایی رو بفرست یا فوروارد کن تا مستقیم بره توی سیو مسیج روبیکات.\n"
+                    "▫️ دستورهای سریع: /start ، /account ، /file ، /cancel ، /help"
                 ),
                 reply_markup=get_main_keyboard(is_admin_user(user_id), has_session=user_has_session(user_id)),
             )
@@ -3286,7 +3288,7 @@ async def unknown_command_handler(event: events.NewMessage.Event):
             return
         await bot_api_send(
             event.chat_id,
-            "ℹ️ این دستور شناخته شده نیست. از دکمه‌های منوی پایین استفاده کنید یا /help را بزنید.",
+            "ℹ️ این دستور رو نمی‌شناسم. از دکمه‌های منو استفاده کن یا /help رو بزن.",
             reply_markup=get_main_keyboard(is_admin_user(user_id), has_session=user_has_session(user_id)),
         )
     except Exception as e:
@@ -3305,7 +3307,7 @@ async def contact_handler(event: events.NewMessage.Event):
         if state.get("state") != "phone":
             await bot_api_send(
                 event.chat_id,
-                "ℹ️ برای اتصال اکانت روبیکا، ابتدا از منو «➕ ثبت اکانت روبیکا» را بزنید.",
+                "ℹ️ برای اتصال اکانت روبیکا، اول از منو روی «➕ ثبت اکانت روبیکا» بزن.",
                 reply_markup=get_main_keyboard(is_admin_user(user_id), has_session=user_has_session(user_id)),
             )
             return
@@ -3808,14 +3810,14 @@ async def text_handler(event: events.NewMessage.Event):
         if st.get("state") == "phone_confirm":
             await bot_api_send(
                 event.chat_id,
-                "ℹ️ لطفاً از دکمه‌های «✅ تأیید» یا «✏️ ویرایش» بالای همین چت استفاده کنید (یا «🛑 انصراف» را بزنید).",
+                "ℹ️ از دکمه‌های «✅ تأیید» یا «✏️ ویرایش» بالای همین چت استفاده کن (یا «🛑 انصراف» رو بزن).",
                 reply_markup=get_login_cancel_kb(),
             )
             return
 
     await bot_api_send(
         event.chat_id,
-        "📦 یک فایل، عکس، ویدیو یا صدا بفرستید تا به پیام‌های ذخیره‌شده‌ی روبیکا منتقل شود.",
+        "📦 هر فایل، عکس، ویدیو یا صدایی رو بفرست یا فوروارد کن تا مستقیم ببرمش توی سیو مسیج روبیکات.",
         reply_markup=get_main_keyboard(is_admin_user(user_id), has_session=user_has_session(user_id)),
     )
 
