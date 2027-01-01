@@ -2993,11 +2993,13 @@ async def start_handler(event: events.NewMessage.Event):
 
         missing_ch = await check_force_join_missing(user_id)
         if missing_ch:
-            await bot_api_send(event.chat_id, "🏠", reply_markup=_remove_reply_kb())
+            if is_admin_user(user_id):
+                await bot_api_send(event.chat_id, "🏠", reply_markup=_remove_reply_kb())
             await send_force_join_prompt(event.chat_id, missing_ch)
             return
 
-        await bot_api_send(event.chat_id, "🏠", reply_markup=_remove_reply_kb())
+        if is_admin_user(user_id):
+            await bot_api_send(event.chat_id, "🏠", reply_markup=_remove_reply_kb())
         await bot_api_send(
             event.chat_id,
             _main_menu_text(),
