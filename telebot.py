@@ -99,14 +99,28 @@ _last_queue_texts: Dict[int, str] = {}
 
 
 class _DownloadFloodGuard:
-    """Shared global cooldown + AIMD pacing across all concurrent downloads."""
+    """Shared global cooldown + AIMD pacing + token-bucket speed cap across all downloads."""
 
     def __init__(self) -> None:
         self.flood_until: float = 0.0
         self.delay: float = 0.0
         self.ok_streak: int = 0
+        self._bucket_tokens: float = 0.0
+        self._bucket_last: float = time.monotonic()
+        self._cached_limit_mbs: int = 0
+        self._limit_checked_at: float = 0.0
 
-    async def wait_turn(self, cancel_event: asyncio.Event) -> None:
+    def _get_limit_bps(self) -> float:
+        now = time.monotonic()
+        if now - self._limit_checked_at >= 2.0:
+            self._limit_checked_at = now
+            try:
+                self._cached_limit_mbs = int(db.get_global_settings().get("dl_speed_limit_mbs") or 0)
+            except Exception:
+                pass
+        return float(self._cached_limit_mbs) * 1000.0 * 1000.0 if self._cached_limit_mbs > 0 else 0.0
+
+    async def wait_turn(self, cancel_event: asyncio.Event, nbytes: int = CHUNK_SIZE) -> None:
         while not cancel_event.is_set():
             now = time.monotonic()
             remaining = self.flood_until - now
@@ -116,6 +130,20 @@ class _DownloadFloodGuard:
             break
         if self.delay > 0 and not cancel_event.is_set():
             await asyncio.sleep(self.delay)
+
+        limit_bps = self._get_limit_bps()
+        if limit_bps > 0 and not cancel_event.is_set():
+            while not cancel_event.is_set():
+                now = time.monotonic()
+                elapsed = max(now - self._bucket_last, 0.0)
+                self._bucket_last = now
+                burst = max(limit_bps * 0.5, float(CHUNK_SIZE * 2))
+                self._bucket_tokens = min(burst, self._bucket_tokens + elapsed * limit_bps)
+                if self._bucket_tokens >= nbytes:
+                    self._bucket_tokens -= nbytes
+                    break
+                wait_s = min((nbytes - self._bucket_tokens) / limit_bps, 0.5)
+                await asyncio.sleep(max(wait_s, 0.02))
 
     def on_flood(self, wait_seconds: int) -> None:
         now = time.monotonic()
@@ -646,10 +674,22 @@ def get_admin_settings_kb(s: Dict[str, Any]) -> dict:
             b["style"] = "primary"
         return b
 
+    def _speed_btn(mbs: int) -> dict:
+        selected = int(s.get("dl_speed_limit_mbs") or 0) == mbs
+        label = "نامحدود" if mbs == 0 else f"{mbs}MB/s"
+        b: Dict[str, Any] = {
+            "text": f"✅ {label}" if selected else label,
+            "callback_data": f"adm_set_dl:{mbs}",
+        }
+        if selected:
+            b["style"] = "primary"
+        return b
+
     return _make_inline([
         [zip_btn],
         [split_btn],
         [_size_btn(20), _size_btn(45), _size_btn(95)],
+        [_speed_btn(0), _speed_btn(10), _speed_btn(15), _speed_btn(25)],
         [{"text": pause_label, "callback_data": "adm_toggle_pause", "style": pause_style}],
     ])
 
@@ -779,11 +819,14 @@ def get_media_info(message: Message) -> Optional[Dict[str, Any]]:
 async def show_admin_settings(chat_id: int, edit_msg_id: Optional[int] = None) -> None:
     s = db.get_global_settings()
     pause_text = "⏸ متوقف موقت" if s["uploads_paused"] else "▶️ فعال"
+    dl_limit = int(s.get("dl_speed_limit_mbs") or 0)
+    dl_limit_text = "نامحدود" if dl_limit == 0 else f"<i>{dl_limit}MB/s</i>"
     text = (
         "⚙️ <b>تنظیمات سیستم</b>\n\n"
         f"▫️ فشرده‌سازی ZIP: {'روشن' if s['zip_enabled'] else 'خاموش'}\n"
         f"▫️ پارت‌بندی (زیر 99MB): {'روشن' if s['split_enabled'] else 'خاموش'}\n"
         f"▫️ اندازه‌ی پارت: <i>{s['split_part_mb']}MB</i>\n"
+        f"▫️ سقف سرعت دانلود: {dl_limit_text}\n"
         f"▫️ وضعیت صف: {pause_text}\n\n"
         "فایل‌های بالای 99MB همیشه پارت‌بندی می‌شوند."
     )
@@ -2963,6 +3006,24 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
             return
         db.set_global_setting("global_split_part_mb", str(mb))
         await _ans("ذخیره شد")
+        await show_admin_settings(event.chat_id, edit_msg_id=message.id)
+        return
+
+    if data.startswith("adm_set_dl:"):
+        if not is_admin:
+            await _ans("دسترسی ندارید.", alert=True)
+            return
+        try:
+            mbs = int(data.split(":", 1)[1])
+        except Exception:
+            await _ans("مقدار نامعتبر است.", alert=True)
+            return
+        if mbs not in (0, 10, 15, 25):
+            await _ans("مقدار نامعتبر است.", alert=True)
+            return
+        db.set_global_setting("global_dl_speed_limit_mbs", str(mbs))
+        _dl_flood_guard._limit_checked_at = 0.0
+        await _ans("نامحدود شد" if mbs == 0 else f"سقف سرعت روی {mbs}MB/s تنظیم شد")
         await show_admin_settings(event.chat_id, edit_msg_id=message.id)
         return
 

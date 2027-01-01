@@ -43,6 +43,7 @@ DEFAULT_SETTINGS = {
     "global_split_enabled": "0",
     "global_split_part_mb": str(DEFAULT_SPLIT_PART_MB),
     "global_uploads_paused": "0",
+    "global_dl_speed_limit_mbs": "0",
 }
 
 
@@ -405,11 +406,16 @@ def get_global_settings() -> Dict[str, Any]:
         part_mb = min(max(int(raw["global_split_part_mb"]), MIN_SPLIT_PART_MB), MAX_SPLIT_PART_MB)
     except Exception:
         part_mb = DEFAULT_SPLIT_PART_MB
+    try:
+        dl_limit_mbs = max(int(raw["global_dl_speed_limit_mbs"]), 0)
+    except Exception:
+        dl_limit_mbs = 0
     return {
         "zip_enabled": raw["global_zip_enabled"] == "1",
         "split_enabled": raw["global_split_enabled"] == "1",
         "split_part_mb": part_mb,
         "uploads_paused": raw["global_uploads_paused"] == "1",
+        "dl_speed_limit_mbs": dl_limit_mbs,
     }
 
 
