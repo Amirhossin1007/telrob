@@ -903,7 +903,7 @@ def get_send_confirm_kb(
     safe_mode: bool = False,
 ) -> dict:
     rows = [
-        [{"text": "☁️ شروع دانلود و ارسال", "callback_data": f"send_save:{original_msg_id}", "style": "success"}],
+        [{"text": "🚀 شروع دانلود و ارسال", "callback_data": f"send_save:{original_msg_id}", "style": "success"}],
     ]
 
     if is_already_zip:
@@ -1096,7 +1096,7 @@ def _build_send_confirm_text(file_info: Dict[str, Any]) -> str:
     _, total_parts, part_sizes = db.compute_split_plan(file_size, split_on, part_mb, force_split=force_split_on)
 
     lines = [
-        "<b>آماده‌سازی ارسال فایل</b>",
+        "📦 <b>آماده‌سازی ارسال فایل</b>",
         "",
         f"▫️ نام: <code>{db.escape_html(file_name)}</code>",
         f"▫️ حجم: {db.format_size(file_size)}",
@@ -1556,7 +1556,7 @@ async def show_my_task_detail(
     done_cnt, failed_cnt, pending_cnt = db.count_parts_state(p_state, total_parts)
 
     lines = [
-        f"📄 <b>جزئیات فایل #{task_id}</b>",
+        f"🗂 <b>جزئیات فایل #{task_id}</b>",
         "",
         f"▫️ نام: <code>{db.escape_html(nm)}</code>",
         f"▫️ حجم: {size_line}",
@@ -1745,7 +1745,7 @@ async def show_admin_user_detail(
     if has_sess:
         rows.append([{"text": "🔐 حذف نشست روبیکا", "callback_data": f"adm_kick_ask:{target_uid}:{back_page}", "style": "danger"}])
 
-    rows.append([{"text": "✉️ ارسال پیام به کاربر", "callback_data": f"adm_dm_ask:{target_uid}:{back_page}"}])
+    rows.append([{"text": "💬 ارسال پیام به کاربر", "callback_data": f"adm_dm_ask:{target_uid}:{back_page}"}])
 
     if not is_admin_user(target_uid):
         if is_vip:
@@ -2244,7 +2244,8 @@ async def progress_display_task(
             "📥 <b>در حال دانلود از تلگرام</b>\n\n"
             f"▫️ کد: <code>#{task_id}</code>\n"
             f"▫️ فایل: <code>{db.escape_html(display_name)}</code>\n"
-            f"▫️ حجم: {db.format_size(current)} از {db.format_size(total)} ({pct_str}%)\n\n"
+            f"▫️ حجم: {db.format_size(current)} از {db.format_size(total)}\n"
+            f"▫️ پیشرفت: {pct_str}%\n\n"
             f"▫️ سرعت: {speed_str}\n"
             f"▫️ باقی‌مانده: {time_str}\n"
             f"<code>{format_progress_bar(percent)}</code>"

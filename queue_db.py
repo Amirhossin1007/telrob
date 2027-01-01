@@ -111,7 +111,7 @@ def format_size_with_compression(
     final_sz = max(int(file_size or 0), 0)
     orig_sz = max(int(original_size or 0), 0)
     if zip_enabled and orig_sz > 0 and final_sz > 0 and orig_sz > final_sz:
-        return f"{format_size(orig_sz)} ← {format_size(final_sz)} (فشرده‌شده)"
+        return f"{format_size(orig_sz)} → {format_size(final_sz)} (فشرده‌شده)"
     return format_size(final_sz)
 
 

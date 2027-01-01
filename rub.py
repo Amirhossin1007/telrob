@@ -1078,7 +1078,7 @@ def process_task(task: Dict[str, Any]) -> None:
                 else ""
             )
             done_text = (
-                "✅ <b>آپلود به اتمام رسید</b>\n\n"
+                "🎉 <b>آپلود به اتمام رسید</b>\n\n"
                 f"▫️ کد: <code>#{task_id}</code>\n"
                 f"▫️ فایل: <code>{db.escape_html(display_name)}</code>\n"
                 f"▫️ حجم: {size_line}{parts_line}\n\n"
