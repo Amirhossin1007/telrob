@@ -1014,6 +1014,30 @@ def process_task(task: Dict[str, Any]) -> None:
                     f"| done={done_now} pending={pend_now}",
                     flush=True,
                 )
+
+                if pend_now > 0 and db.has_other_queued_tasks(task_id):
+                    yielded = db.yield_task_to_queue(task_id, parts_state, total_parts, total_ul_duration)
+                    if yielded:
+                        print(
+                            f"[Task #{task_id}] Yielding back to queue after P{part_idx}/{total_parts} for fair interleaving.",
+                            flush=True,
+                        )
+                        if chat_id and status_msg_id:
+                            pos, total_q = db.get_queue_position(task_id)
+                            _tg_api_edit(
+                                chat_id,
+                                status_msg_id,
+                                (
+                                    f"📬 <b>در صف آپلود (نوبت بعدی)</b>\n\n"
+                                    f"▫️ کد: <code>#{task_id}</code>\n"
+                                    f"▫️ فایل: <code>{db.escape_html(display_name)}</code>\n"
+                                    f"▫️ وضعیت: {db.format_parts_strip(parts_state, total_parts)}\n"
+                                    f"▫️ جایگاه: {db.fa_num(pos)} از {db.fa_num(total_q)}"
+                                ),
+                                reply_markup=_inline_cancel_markup(task_id),
+                            )
+                        return
+                    raise _UploadCancelled()
             finally:
                 if temp_part_zip is not None:
                     _remove_file_quiet(temp_part_zip)

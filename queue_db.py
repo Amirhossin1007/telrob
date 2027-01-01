@@ -384,6 +384,7 @@ def init_db() -> None:
                 created_at       REAL NOT NULL,
                 dl_started_at    REAL,
                 queued_at        REAL,
+                last_part_at     REAL NOT NULL DEFAULT 0,
                 ul_started_at    REAL,
                 finished_at      REAL
             )
@@ -410,6 +411,7 @@ def init_db() -> None:
         _ensure_column(conn, "tasks", "original_size", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "tasks", "safe_mode", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "tasks", "zip_password", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "tasks", "last_part_at", "REAL NOT NULL DEFAULT 0")
 
         conn.execute("""
             CREATE TABLE IF NOT EXISTS admins (
@@ -1040,30 +1042,108 @@ def claim_next_upload() -> Optional[Dict[str, Any]]:
             return None
 
         while True:
-            row = conn.execute(
+            rows = conn.execute(
                 """
                 SELECT * FROM tasks
                 WHERE status = 'queued'
                 ORDER BY queued_at ASC, id ASC
-                LIMIT 1
                 """
-            ).fetchone()
-            if row is None:
+            ).fetchall()
+            if not rows:
                 return None
 
-            if row["cancel_requested"]:
-                conn.execute(
-                    "UPDATE tasks SET status = 'cancelled', finished_at = ? WHERE id = ?",
-                    (now, row["id"]),
-                )
-                continue
+            cancelled_any = False
+            live_rows = []
+            for r in rows:
+                if r["cancel_requested"]:
+                    conn.execute(
+                        "UPDATE tasks SET status = 'cancelled', zip_password = '', caption = '', file_path = NULL, finished_at = ? WHERE id = ?",
+                        (now, r["id"]),
+                    )
+                    cancelled_any = True
+                else:
+                    live_rows.append(r)
+            if not live_rows:
+                return None
+
+            # Hybrid FIFO + fair round-robin:
+            # Tasks queued within 5 minutes of the oldest task interleave by least-recent part upload.
+            oldest_q = float(live_rows[0]["queued_at"] or live_rows[0]["created_at"] or now)
+            window_rows = [
+                r for r in live_rows
+                if (float(r["queued_at"] or r["created_at"] or now) - oldest_q) <= 300.0
+            ]
+            chosen = min(
+                window_rows,
+                key=lambda r: (
+                    float(r["last_part_at"] or 0.0),
+                    float(r["queued_at"] or r["created_at"] or 0.0),
+                    int(r["id"]),
+                ),
+            )
 
             conn.execute(
                 "UPDATE tasks SET status = 'uploading', ul_started_at = ? WHERE id = ?",
-                (now, row["id"]),
+                (now, chosen["id"]),
             )
-            updated = conn.execute("SELECT * FROM tasks WHERE id = ?", (row["id"],)).fetchone()
+            updated = conn.execute("SELECT * FROM tasks WHERE id = ?", (chosen["id"],)).fetchone()
             return _row_to_dict(updated)
+
+
+def has_other_queued_tasks(exclude_task_id: int) -> bool:
+    with _ro() as conn:
+        row = conn.execute(
+            "SELECT id FROM tasks WHERE status = 'queued' AND id != ? AND cancel_requested = 0 LIMIT 1",
+            (int(exclude_task_id),),
+        ).fetchone()
+    return row is not None
+
+
+def yield_task_to_queue(
+    task_id: int,
+    parts_state: Dict[str, str],
+    total_parts: int,
+    ul_duration: float,
+) -> bool:
+    """Releases a multi-part task back to the queue after completing a part so other users interleave."""
+    now = time.time()
+    done_cnt, _, _ = count_parts_state(parts_state, total_parts)
+    with _tx() as conn:
+        cur = conn.execute(
+            """
+            UPDATE tasks
+            SET status = 'queued',
+                total_parts = ?,
+                uploaded_parts = ?,
+                current_part = 0,
+                parts_state_json = ?,
+                ul_duration = ?,
+                last_part_at = ?
+            WHERE id = ? AND status = 'uploading' AND cancel_requested = 0 AND delete_requested = 0
+            """,
+            (int(total_parts), done_cnt, json.dumps(parts_state), float(ul_duration), now, int(task_id)),
+        )
+        return cur.rowcount > 0
+
+
+def get_remaining_bytes_for_task(task: Dict[str, Any]) -> Tuple[int, int]:
+    """Returns (remaining_bytes, remaining_parts) for a task."""
+    total_parts = max(int(task.get("total_parts") or 1), 1)
+    done_cnt = min(max(int(task.get("uploaded_parts") or 0), 0), total_parts)
+    rem_parts = max(total_parts - done_cnt, 0)
+    file_size = max(int(task.get("file_size") or 0), 0)
+    if total_parts <= 1 or rem_parts == 0:
+        return (file_size if rem_parts > 0 else 0), rem_parts
+    slice_bytes = int(task.get("split_part_bytes") or 0)
+    if slice_bytes <= 0:
+        return int(file_size * (rem_parts / total_parts)), rem_parts
+    p_state = parse_parts_state(task.get("parts_state_json"), total_parts, done_cnt)
+    rem_bytes = 0
+    for i in range(1, total_parts + 1):
+        if p_state.get(str(i), "pending") != "done":
+            start = (i - 1) * slice_bytes
+            rem_bytes += min(slice_bytes, max(file_size - start, 0))
+    return rem_bytes, rem_parts
 
 
 def prioritize_queued_task(task_id: int) -> Tuple[bool, str, Optional[Dict[str, Any]]]:

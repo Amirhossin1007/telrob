@@ -1987,6 +1987,7 @@ def _format_queued_text(
     uploads_paused: Optional[bool] = None,
     original_size: int = 0,
     zip_enabled: bool = False,
+    wait_eta_sec: float = 0.0,
 ) -> str:
     pos_line = f"{db.fa_num(pos)} از {db.fa_num(total)}" if total > 1 else "نوبت بعدی"
     lines = [
@@ -1997,6 +1998,8 @@ def _format_queued_text(
         f"▫️ حجم: {db.format_size_with_compression(file_size, original_size, zip_enabled)}",
         f"▫️ جایگاه: {pos_line}",
     ]
+    if wait_eta_sec > 0:
+        lines.append(f"▫️ زمان تقریبی انتظار: {db.format_eta_fa(wait_eta_sec)}")
     if total_parts > 1 and slice_bytes > 0:
         sizes: List[int] = []
         rem = file_size
@@ -2577,10 +2580,35 @@ async def _start_or_prompt_replace(
 async def queue_position_monitor() -> None:
     while True:
         try:
-            queued_tasks = db.get_queued_tasks_with_positions()
+            all_active = db.get_all_active_tasks()
+            uploading_tasks = [t for t in all_active if t["status"] == "uploading"]
+            queued_tasks = [t for t in all_active if t["status"] == "queued"]
+            # Display fair order matching claim_next_upload()
+            if queued_tasks:
+                oldest_q = min(float(t.get("queued_at") or t.get("created_at") or 0.0) for t in queued_tasks)
+                queued_tasks.sort(
+                    key=lambda t: (
+                        0 if (float(t.get("queued_at") or t.get("created_at") or 0.0) - oldest_q) <= 300.0 else 1,
+                        float(t.get("last_part_at") or 0.0)
+                        if (float(t.get("queued_at") or t.get("created_at") or 0.0) - oldest_q) <= 300.0
+                        else 0.0,
+                        float(t.get("queued_at") or t.get("created_at") or 0.0),
+                        int(t["id"]),
+                    )
+                )
             uploads_paused = db.are_uploads_paused()
+            avg_ul_speed = db.get_avg_upload_speed()
+            total_queued = len(queued_tasks)
+
+            ahead_bytes = 0
+            ahead_parts = 0
+            for ut in uploading_tasks:
+                rb, rp = db.get_remaining_bytes_for_task(ut)
+                ahead_bytes += rb
+                ahead_parts += rp
+
             active_ids = set()
-            for t in queued_tasks:
+            for pos, t in enumerate(queued_tasks, start=1):
                 tid = int(t["id"])
                 active_ids.add(tid)
                 chat_id = int(t.get("chat_id") or 0)
@@ -2592,14 +2620,20 @@ async def queue_position_monitor() -> None:
                 p_state = db.parse_parts_state(
                     t.get("parts_state_json"), total_parts, int(t.get("uploaded_parts") or 0)
                 )
+                wait_eta = (
+                    db.estimate_upload_seconds(ahead_bytes, ahead_parts, avg_ul_speed, inter_part_delay_sec=5.0)
+                    if (ahead_parts > 0 and avg_ul_speed > 0)
+                    else (ahead_parts * 15.0 if ahead_parts > 0 else 0.0)
+                )
                 text = _format_queued_text(
-                    tid, nm, t["position"], t["total_queued"],
+                    tid, nm, pos, total_queued,
                     int(t.get("file_size") or 0),
                     int(t.get("split_part_bytes") or 0),
                     total_parts, p_state,
                     uploads_paused=uploads_paused,
                     original_size=int(t.get("original_size") or 0),
                     zip_enabled=bool(t.get("zip_enabled")),
+                    wait_eta_sec=wait_eta,
                 )
                 if _last_queue_texts.get(tid) != text:
                     ok = await bot_api_edit(
@@ -2608,6 +2642,9 @@ async def queue_position_monitor() -> None:
                     )
                     if ok:
                         _last_queue_texts[tid] = text
+                rb, rp = db.get_remaining_bytes_for_task(t)
+                ahead_bytes += rb
+                ahead_parts += rp
 
             for tid in list(_last_queue_texts.keys()):
                 if tid not in active_ids:
