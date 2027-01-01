@@ -909,12 +909,9 @@ def get_send_confirm_kb(
         z_label = "🗜 فشرده‌سازی ZIP: روشن" if zip_enabled else "🗜 فشرده‌سازی ZIP: خاموش"
         rows.append([{"text": z_label, "callback_data": f"toggle_file_zip:{original_msg_id}"}])
 
-    safe_label = "🔐 Safe Mode (ZIP رمزدار): روشن" if safe_mode else "🔐 Safe Mode (ZIP رمزدار): خاموش"
+    safe_label = "🔐 رمزگذاری فایل: روشن" if safe_mode else "🔐 رمزگذاری فایل: خاموش"
     rows.append([{"text": safe_label, "callback_data": f"toggle_file_safe:{original_msg_id}"}])
-    rows.append([
-        {"text": "✏️ تغییر نام", "callback_data": f"edit_file_name:{original_msg_id}"},
-        {"text": "📝 تغییر کپشن", "callback_data": f"edit_file_cap:{original_msg_id}"},
-    ])
+    rows.append([{"text": "✏️ تغییر نام فایل", "callback_data": f"edit_file_name:{original_msg_id}"}])
 
     if file_size > db.AUTO_SPLIT_THRESHOLD_BYTES:
         rows.append([
@@ -1079,7 +1076,7 @@ def _build_send_confirm_text(file_info: Dict[str, Any]) -> str:
         "▫️ مقصد: سیو مسیج روبیکا",
         "",
         f"▫️ فشرده‌سازی: {compress_line}",
-        f"▫️ Safe Mode (رمزدار): {'روشن' if bool(file_info.get('safe_mode', False)) else 'خاموش'}",
+        f"▫️ رمزگذاری فایل: {'روشن' if bool(file_info.get('safe_mode', False)) else 'خاموش'}",
     ]
 
     if file_size > db.AUTO_SPLIT_THRESHOLD_BYTES:
@@ -2477,7 +2474,7 @@ async def _start_or_prompt_replace(
     file_size = int(file_info.get("file_size") or 0)
     zip_on = bool(file_info.get("zip_enabled", False))
     safe_on = bool(file_info.get("safe_mode", False))
-    zip_pw = _generate_zip_password() if safe_on else ""
+    zip_pw = (str(file_info.get("zip_password") or "").strip() or _generate_zip_password()) if safe_on else ""
     split_on = bool(file_info.get("split_enabled", False))
     part_mb = int(file_info.get("split_part_mb") or db.DEFAULT_SPLIT_PART_MB)
     slice_bytes, total_parts, _ = db.compute_split_plan(file_size, split_on, part_mb)
@@ -2641,7 +2638,7 @@ async def _cancel_active_step(chat_id: int, user_id: int) -> bool:
         return True
     if user_id in edit_state:
         est = edit_state.pop(user_id)
-        label = "تغییر نام فایل" if est.get("mode") == "name" else "تغییر کپشن"
+        label = "تنظیم رمز فایل" if est.get("mode") == "password" else "تغییر نام فایل"
         await bot_api_send(chat_id, f"🛑 {label} لغو شد.", reply_markup=_remove_reply_kb())
         pk = (est["chat_id"], est["msg_id"])
         info = pending_files.get(pk)
@@ -3144,7 +3141,7 @@ async def media_handler(event: events.NewMessage.Event):
     if user_id in edit_state:
         await bot_api_send(
             event.chat_id,
-            "ℹ️ الان منتظر متن برای تغییر نام یا کپشن فایل قبلی هستم. متن را بفرستید یا «انصراف» بزنید.",
+            "ℹ️ الان منتظر متن برای تغییر نام فایل یا رمز هستم. مقدار را بفرستید یا «انصراف» بزنید.",
             reply_to_message_id=event.message.id,
         )
         return
@@ -3414,32 +3411,43 @@ async def text_handler(event: events.NewMessage.Event):
             return
 
     if user_id in edit_state:
-        est = edit_state.pop(user_id)
+        est = edit_state[user_id]
         pk = (est["chat_id"], est["msg_id"])
         info = pending_files.get(pk)
         if not info or int(info.get("user_id") or 0) != int(user_id):
-            await bot_api_send(event.chat_id, "⏱ اطلاعات فایل منقضی شده است.")
+            edit_state.pop(user_id, None)
+            await bot_api_send(event.chat_id, "⏱ اطلاعات فایل منقضی شده است.", reply_markup=_remove_reply_kb())
             return
-        if est["mode"] == "name":
+        if est["mode"] == "password":
+            pw = text.strip()
+            if len(pw) < 3 or len(pw) > 64:
+                await bot_api_send(event.chat_id, "⚠️ رمز باید بین ۳ تا ۶۴ کاراکتر باشد. دوباره بفرستید (یا «انصراف»):")
+                return
+            edit_state.pop(user_id, None)
+            info["safe_mode"] = True
+            info["zip_password"] = pw
+            await bot_api_send(
+                event.chat_id,
+                f"✅ رمز فایل ثبت شد: <code>{db.escape_html(pw)}</code>",
+                reply_markup=_remove_reply_kb(),
+            )
+        else:
+            edit_state.pop(user_id, None)
             old_name = info.get("file_name") or "file"
             old_ext = Path(old_name).suffix
             new_name = db.safe_filename(text)
             if old_ext and not Path(new_name).suffix:
                 new_name = f"{new_name}{old_ext}"
             info["file_name"] = new_name
-            await bot_api_send(event.chat_id, f"✅ نام فایل تغییر کرد: <code>{db.escape_html(new_name)}</code>", reply_markup=_remove_reply_kb())
-        else:
-            info["caption"] = "" if text == "-" else text[:1024]
             await bot_api_send(
                 event.chat_id,
-                "✅ کپشن فایل به‌روز شد." if info["caption"] else "✅ کپشن فایل پاک شد.",
+                f"✅ نام فایل تغییر کرد: <code>{db.escape_html(new_name)}</code>",
                 reply_markup=_remove_reply_kb(),
             )
         info["created_at"] = time.time()
         is_zip = Path(info["file_name"]).suffix.lower() == ".zip"
-        await bot_api_edit(
+        await bot_api_send(
             est["chat_id"],
-            est["confirm_msg_id"],
             _build_send_confirm_text(info),
             reply_markup=get_send_confirm_kb(
                 est["msg_id"], int(info["file_size"]),
@@ -3607,7 +3615,7 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         )
         return
 
-    if data.startswith("edit_file_name:") or data.startswith("edit_file_cap:"):
+    if data.startswith("edit_file_name:"):
         try:
             original_msg_id = int(data.split(":", 1)[1])
         except Exception:
@@ -3618,20 +3626,18 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         if not info or int(info.get("user_id") or 0) != int(user_id):
             await _ans("اطلاعات فایل منقضی شده است.", alert=True)
             return
-        mode = "name" if data.startswith("edit_file_name:") else "caption"
         edit_state[user_id] = {
-            "mode": mode,
+            "mode": "name",
             "chat_id": event.chat_id,
             "msg_id": original_msg_id,
             "confirm_msg_id": message.id,
         }
         await _ans()
-        prompt = (
-            "✏️ نام جدید فایل را بفرستید (یا «انصراف»):"
-            if mode == "name"
-            else "📝 کپشن دلخواه را بفرستید (برای حذف کپشن <code>-</code> بفرستید، یا «انصراف»):"
+        await bot_api_send(
+            event.chat_id,
+            "✏️ نام جدید فایل را بفرستید (یا «انصراف»):",
+            reply_markup=get_login_cancel_kb(),
         )
-        await bot_api_send(event.chat_id, prompt, reply_markup=get_login_cancel_kb())
         return
 
     if data.startswith("adm_set_max_file:"):
@@ -3954,8 +3960,101 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
             await _ans("اطلاعات فایل منقضی شده است.", alert=True)
             return
         await _ans()
-        info["safe_mode"] = not bool(info.get("safe_mode", False))
+        if bool(info.get("safe_mode", False)):
+            info["safe_mode"] = False
+            info["zip_password"] = ""
+            info["created_at"] = time.time()
+            is_zip = Path(info["file_name"]).suffix.lower() == ".zip"
+            await bot_api_edit(
+                event.chat_id, message.id,
+                _build_send_confirm_text(info),
+                reply_markup=get_send_confirm_kb(
+                    original_msg_id, int(info["file_size"]),
+                    info["zip_enabled"], info["split_enabled"], int(info["split_part_mb"]), is_zip,
+                    safe_mode=False,
+                ),
+            )
+            return
+        await bot_api_edit(
+            event.chat_id,
+            message.id,
+            (
+                "🔐 <b>رمزگذاری فایل</b>\n\n"
+                "نوع رمز را انتخاب کنید:\n"
+                "▫️ <b>رمز تصادفی:</b> ربات رمز را می‌سازد و پس از اتمام ارسال به شما می‌دهد.\n"
+                "▫️ <b>رمز دستی:</b> رمز دلخواه خودتان را وارد می‌کنید."
+            ),
+            reply_markup=_make_inline([
+                [
+                    {"text": "🎲 رمز تصادفی", "callback_data": f"safe_pw_auto:{original_msg_id}", "style": "primary"},
+                    {"text": "✍️ رمز دستی", "callback_data": f"safe_pw_manual:{original_msg_id}"},
+                ],
+                [{"text": "↩️ بازگشت", "callback_data": f"safe_pw_back:{original_msg_id}"}],
+            ]),
+        )
+        return
+
+    if data.startswith("safe_pw_auto:"):
+        try:
+            original_msg_id = int(data.split(":", 1)[1])
+        except Exception:
+            await _ans("خطا", alert=True)
+            return
+        info = pending_files.get((event.chat_id, original_msg_id))
+        if not info or int(info.get("user_id") or 0) != int(user_id):
+            await _ans("اطلاعات فایل منقضی شده است.", alert=True)
+            return
+        info["safe_mode"] = True
+        info["zip_password"] = _generate_zip_password()
         info["created_at"] = time.time()
+        await _ans("رمز تصادفی فعال شد")
+        is_zip = Path(info["file_name"]).suffix.lower() == ".zip"
+        await bot_api_edit(
+            event.chat_id, message.id,
+            _build_send_confirm_text(info),
+            reply_markup=get_send_confirm_kb(
+                original_msg_id, int(info["file_size"]),
+                info["zip_enabled"], info["split_enabled"], int(info["split_part_mb"]), is_zip,
+                safe_mode=True,
+            ),
+        )
+        return
+
+    if data.startswith("safe_pw_manual:"):
+        try:
+            original_msg_id = int(data.split(":", 1)[1])
+        except Exception:
+            await _ans("خطا", alert=True)
+            return
+        info = pending_files.get((event.chat_id, original_msg_id))
+        if not info or int(info.get("user_id") or 0) != int(user_id):
+            await _ans("اطلاعات فایل منقضی شده است.", alert=True)
+            return
+        edit_state[user_id] = {
+            "mode": "password",
+            "chat_id": event.chat_id,
+            "msg_id": original_msg_id,
+            "confirm_msg_id": message.id,
+        }
+        await _ans()
+        await bot_api_send(
+            event.chat_id,
+            "✍️ رمز دلخواه فایل را بفرستید (بین ۳ تا ۶۴ کاراکتر، یا «انصراف»):",
+            reply_markup=get_login_cancel_kb(),
+        )
+        return
+
+    if data.startswith("safe_pw_back:"):
+        try:
+            original_msg_id = int(data.split(":", 1)[1])
+        except Exception:
+            await _ans("خطا", alert=True)
+            return
+        info = pending_files.get((event.chat_id, original_msg_id))
+        if not info or int(info.get("user_id") or 0) != int(user_id):
+            await _ans("اطلاعات فایل منقضی شده است.", alert=True)
+            return
+        await _ans()
         is_zip = Path(info["file_name"]).suffix.lower() == ".zip"
         await bot_api_edit(
             event.chat_id, message.id,

@@ -1065,7 +1065,7 @@ def process_task(task: Dict[str, Any]) -> None:
                 else ""
             )
             password_line = (
-                f"\n\n▫️ رمز ZIP (Safe Mode): <code>{db.escape_html(zip_password)}</code>"
+                f"\n\n▫️ رمز فایل فشرده: <code>{db.escape_html(zip_password)}</code>"
                 if (safe_mode_flag and zip_password)
                 else ""
             )
