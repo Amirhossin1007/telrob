@@ -823,14 +823,14 @@ def _main_menu_text(has_session: bool = False) -> str:
             "فایلت رو برام بفرست یا فوروارد کن تا مستقیم ببرمش توی سیو مسیج روبیکات.\n\n"
             "▫️ برای ارسال، اول از دکمه زیر وارد اکانت روبیکای خودت شو تا بهش دسترسی داشته باشم.\n"
             "▫️ بعد هر فایلی فرستادی، خودکار دانلود می‌شه و برات ارسال می‌کنم.\n\n"
-            'توسعه‌یافته توسط <a href="https://t.me/FSITPro">@FSITPro</a> - <a href="https://github.com/Amirhossin1007/tg2rb">GitHub</a>'
+            'توسعه‌یافته توسط <a href="https://github.com/Amirhossin1007/tg2rb">GitHub</a> - <a href="https://t.me/FSITPro">@FSITPro</a>'
         )
     return (
         "درود 👋\n\n"
         "اکانت روبیکات متصله و همه‌چیز آماده‌ست.\n\n"
         "▫️ کافیه فایلت رو بفرستی یا فوروارد کنی تا مستقیم ببرمش توی سیو مسیج روبیکات.\n"
         "▫️ فایل‌های بالای 99MB به‌صورت خودکار پارت‌بندی می‌شن.\n\n"
-        'توسعه‌یافته توسط <a href="https://t.me/FSITPro">@FSITPro</a> - <a href="https://github.com/Amirhossin1007/tg2rb">GitHub</a>'
+        'توسعه‌یافته توسط <a href="https://github.com/Amirhossin1007/tg2rb">GitHub</a> - <a href="https://t.me/FSITPro">@FSITPro</a>'
     )
 
 
