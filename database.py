@@ -1,5 +1,5 @@
 """
-Shared SQLite database layer for telebot.py and rub.py.
+Shared SQLite database layer for bot.py and worker.py.
 - WAL mode + BEGIN IMMEDIATE transactions (race-free across processes).
 - Global admin-managed settings table.
 - User profiles, Rubika cached name/phone, and ban flag.

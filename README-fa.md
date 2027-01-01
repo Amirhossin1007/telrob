@@ -28,13 +28,13 @@
 Telegram User
      │
      ▼
-telebot.py  (Telethon + cryptg + uvloop, 6×2 parallel download, inline UI & admin panel)
+bot.py     (Telethon + cryptg + uvloop, 6×2 parallel download, inline UI & admin panel)
      │
      ▼
-queue_db.py (SQLite WAL — fair FIFO + 5-min round-robin queue, quotas, admins, force-join)
+database.py (SQLite WAL — fair FIFO + 5-min round-robin queue, quotas, admins, force-join)
      │
      ▼
-rub.py      (Isolated upload worker — rubpy 7.3.5, 1MB chunks, DC failover, part splitting)
+worker.py   (Isolated upload worker — rubpy 7.3.5, 1MB chunks, DC failover, part splitting)
      │
      ▼
 Rubika Saved Messages
@@ -127,9 +127,9 @@ tg2rb
 
 | فایل | نقش |
 |---|---|
-| `telebot.py` | ربات تلگرام، دانلود موازی، ورود روبیکا، فایل‌های من و پنل مدیریت |
-| `rub.py` | سرویس آپلود روبیکا (چانک `1MB`، تغییر DC، پارت‌بندی و رمزگذاری) |
-| `queue_db.py` | لایه‌ی SQLite مشترک (`WAL`) برای صف، تنظیمات، ادمین‌ها، جوین اجباری، سهمیه و آمار |
+| `bot.py` | ربات تلگرام، دانلود موازی، ورود روبیکا، فایل‌های من و پنل مدیریت |
+| `worker.py` | سرویس آپلود روبیکا (چانک `1MB`، تغییر DC، پارت‌بندی و رمزگذاری) |
+| `database.py` | لایه‌ی SQLite مشترک (`WAL`) برای صف، تنظیمات، ادمین‌ها، جوین اجباری، سهمیه و آمار |
 | `install.sh` | اسکریپت نصب، آپدیت و مدیریت تعاملی سرویس‌ها (`tg2rb`) |
 | `requirements.txt` | وابستگی‌های پایتون (`telethon`، `cryptg`، `uvloop`، `pyzipper`، `rubpy==7.3.5` و...) |
 | `README.md` | مستندات انگلیسی (پیش‌فرض) |

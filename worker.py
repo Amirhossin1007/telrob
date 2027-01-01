@@ -1,6 +1,6 @@
 """
 Rubika upload worker:
-- Strictly FIFO queue powered by queue_db.py (SQLite WAL), respecting admin pause flag.
+- Strictly FIFO queue powered by database.py (SQLite WAL), respecting admin pause flag.
 - Saved Messages ("me") only.
 - Single files upload as-is (or .zip if compression was enabled).
 - Split files wrap each slice as <stem>_P<N>.zip (ZIP_STORED) containing <display_name>.00N
@@ -30,7 +30,7 @@ import requests
 from dotenv import load_dotenv
 from rubpy import Client as RubikaClient
 
-import queue_db as db
+import database as db
 
 load_dotenv()
 

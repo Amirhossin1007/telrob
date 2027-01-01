@@ -24,13 +24,13 @@
 Telegram User
      │
      ▼
-telebot.py  (Telethon + cryptg + uvloop, 6×2 parallel download, inline UI & admin panel)
+bot.py     (Telethon + cryptg + uvloop, 6×2 parallel download, inline UI & admin panel)
      │
      ▼
-queue_db.py (SQLite WAL — fair FIFO + 5-min round-robin queue, quotas, admins, force-join)
+database.py (SQLite WAL — fair FIFO + 5-min round-robin queue, quotas, admins, force-join)
      │
      ▼
-rub.py      (Isolated upload worker — rubpy 7.3.5, 1MB chunks, DC failover, part splitting)
+worker.py   (Isolated upload worker — rubpy 7.3.5, 1MB chunks, DC failover, part splitting)
      │
      ▼
 Rubika Saved Messages
@@ -113,9 +113,9 @@ tg2rb
 
 | File | Role |
 |---|---|
-| `telebot.py` | Telegram bot, parallel downloader, Rubika login flow, My Files, and admin panel |
-| `rub.py` | Isolated Rubika upload worker (1MB chunks, DC failover, part builder, encryption) |
-| `queue_db.py` | Shared SQLite (`WAL`) layer for queue, settings, admins, force-join, quotas, and stats |
+| `bot.py` | Telegram bot, parallel downloader, Rubika login flow, My Files, and admin panel |
+| `worker.py` | Isolated Rubika upload worker (1MB chunks, DC failover, part builder, encryption) |
+| `database.py` | Shared SQLite (`WAL`) layer for queue, settings, admins, force-join, quotas, and stats |
 | `install.sh` | Installer, updater, and interactive `tg2rb` service manager |
 | `requirements.txt` | Python dependencies (`telethon`, `cryptg`, `uvloop`, `pyzipper`, `rubpy==7.3.5`, etc.) |
 | `README.md` | English documentation (default) |

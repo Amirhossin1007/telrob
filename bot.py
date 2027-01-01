@@ -41,7 +41,7 @@ from telethon.tl.types import (
     MessageMediaWebPage,
 )
 
-import queue_db as db
+import database as db
 
 load_dotenv()
 

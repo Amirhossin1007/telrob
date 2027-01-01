@@ -61,7 +61,7 @@ need_installed() {
 
 check_app_files() {
   local f
-  for f in telebot.py rub.py queue_db.py requirements.txt; do
+  for f in bot.py worker.py database.py requirements.txt; do
     [[ -f "$APP_DIR/$f" ]] || { err "File $f not found in $APP_DIR."; return 1; }
   done
 }
@@ -81,19 +81,19 @@ configure_sparse_checkout() {
   local g=(git -c safe.directory="$APP_DIR" -C "$APP_DIR")
   "${g[@]}" config core.sparseCheckout true >/dev/null 2>&1 || return 0
   if "${g[@]}" sparse-checkout init --no-cone >/dev/null 2>&1; then
-    "${g[@]}" sparse-checkout set /telebot.py /rub.py /queue_db.py /requirements.txt /install.sh >/dev/null 2>&1 || true
+    "${g[@]}" sparse-checkout set /bot.py /worker.py /database.py /requirements.txt /install.sh >/dev/null 2>&1 || true
   else
     mkdir -p "$APP_DIR/.git/info"
     cat > "$APP_DIR/.git/info/sparse-checkout" << 'SCEOF'
-/telebot.py
-/rub.py
-/queue_db.py
+/bot.py
+/worker.py
+/database.py
 /requirements.txt
 /install.sh
 SCEOF
     "${g[@]}" read-tree -mu HEAD >/dev/null 2>&1 || true
   fi
-  rm -f "$APP_DIR/README.md" "$APP_DIR/README-fa.md" "$APP_DIR/.gitignore" "$APP_DIR/.gitattributes" "$APP_DIR/LICENSE"
+  rm -f "$APP_DIR/README.md" "$APP_DIR/README-fa.md" "$APP_DIR/.gitignore" "$APP_DIR/.gitattributes" "$APP_DIR/LICENSE" "$APP_DIR/telebot.py" "$APP_DIR/rub.py" "$APP_DIR/queue_db.py"
 }
 
 ensure_repo() {
@@ -103,7 +103,7 @@ ensure_repo() {
   fi
   ensure_git || { err "Could not install git."; return 1; }
 
-  if [[ -f "$APP_DIR/telebot.py" || -f "$APP_DIR/rub.py" ]]; then
+  if [[ -f "$APP_DIR/bot.py" || -f "$APP_DIR/worker.py" || -f "$APP_DIR/telebot.py" || -f "$APP_DIR/rub.py" ]]; then
     local stamp bk
     stamp="$(date +%Y%m%d-%H%M%S)"
     bk="$APP_DIR/backup-$stamp"
@@ -292,8 +292,8 @@ UNIT_END
 }
 
 write_units() {
-  write_unit "$BOT_UNIT" "Telegram to Rubika - Bot" "telebot.py"
-  write_unit "$WORKER_UNIT" "Telegram to Rubika - Worker" "rub.py"
+  write_unit "$BOT_UNIT" "Telegram to Rubika - Bot" "bot.py"
+  write_unit "$WORKER_UNIT" "Telegram to Rubika - Worker" "worker.py"
   systemctl daemon-reload
 }
 
@@ -401,8 +401,8 @@ do_status() {
     "$VENV_DIR/bin/python" - "$APP_DIR" << 'PYEOF' 2>/dev/null || echo "Queue DB: unavailable"
 import sys
 sys.path.insert(0, sys.argv[1])
-import queue_db
-c = queue_db.get_queue_counts()
+import database
+c = database.get_queue_counts()
 print(f"Downloading: {c['downloading']} (waiting: {c['waiting_download']})")
 print(f"Upload queue: {c['queued']} | Uploading now: {'yes' if c['uploading'] else 'no'}")
 PYEOF
@@ -509,8 +509,8 @@ menu_queue_line() {
     "$VENV_DIR/bin/python" - "$APP_DIR" << 'PYEOF' 2>/dev/null || echo "unavailable"
 import sys
 sys.path.insert(0, sys.argv[1])
-import queue_db
-c = queue_db.get_queue_counts()
+import database
+c = database.get_queue_counts()
 p = " (paused)" if c["paused"] else ""
 print(f"UL:{c['uploading']}  Q:{c['queued']}  DL:{c['downloading']}  ERR:{c['failed_upload']}{p}")
 PYEOF
