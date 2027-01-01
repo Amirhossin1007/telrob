@@ -79,10 +79,22 @@ Rubika Saved Messages
 
 ## نصب سریع
 
+### نسخه‌ی رسمی / ریلیز پایدار (پیشنهادی)
+
 </div>
 
 ```bash
-sudo curl -fsSL https://raw.githubusercontent.com/Amirhossin1007/tg2rb/main/install.sh -o /root/install.sh && sudo bash /root/install.sh install
+sudo curl -fsSL https://github.com/Amirhossin1007/tg2rb/releases/latest/download/install.sh -o /root/install.sh && sudo bash /root/install.sh install stable
+```
+
+<div dir="rtl">
+
+### نسخه‌ی توسعه (`dev` — آخرین تغییرات)
+
+</div>
+
+```bash
+sudo curl -fsSL https://raw.githubusercontent.com/Amirhossin1007/tg2rb/dev/install.sh -o /root/install.sh && sudo bash /root/install.sh install dev
 ```
 
 <div dir="rtl">
@@ -99,16 +111,24 @@ tg2rb
 
 <div dir="rtl">
 
+## کانال‌های انتشار
+
+| شاخه / رویداد | رفتار |
+|---|---|
+| `dev` | توسعه و تغییرات جدید — هیچ ریلیزی ساخته نمی‌شود |
+| `main` | هر کامیت خودکار یک **Pre-release** (`pre-YYYYMMDD-<sha>`) می‌سازد تا آماده‌ی انتشار رسمی باشد |
+| تگ `v*` / انتشار دستی | **ریلیز رسمی** با فایل‌های `tg2rb-<tag>.tar.gz`، `install.sh` و `SHA256SUMS.txt` |
+
 ## دستورات `tg2rb`
 
 | دستور | توضیح |
 |---|---|
-| `tg2rb` | منوی تعاملی با وضعیت زنده‌ی سرویس‌ها، صف و دیسک |
+| `tg2rb` | منوی تعاملی با وضعیت زنده‌ی سرویس‌ها، کانال نسخه، صف و دیسک |
 | `tg2rb <1-10>` | اجرای مستقیم گزینه‌ی شماره موردنظر |
-| `tg2rb install` | نصب کامل اولیه |
-| `tg2rb update` | دریافت آخرین نسخه از گیت‌هاب، آپدیت پکیج‌ها و راه‌اندازی مجدد |
+| `tg2rb install [stable\|dev]` | نصب کامل اولیه (ریلیز رسمی یا شاخه‌ی `dev`) |
+| `tg2rb update [stable\|dev]` | آپدیت یا جابه‌جایی کانال (در صورت تغییر نکردن پکیج‌ها `pip` را رد می‌کند) |
 | `tg2rb start\|stop\|restart [bot\|worker\|all]` | کنترل سرویس‌ها |
-| `tg2rb reinstall` | ساخت دوباره‌ی `venv` و سرویس‌ها (با حفظ `.env`، دیتابیس و سشن‌ها) |
+| `tg2rb reinstall [stable\|dev]` | ساخت دوباره‌ی `venv` و سرویس‌ها (با حفظ `.env`، دیتابیس و سشن‌ها) |
 | `tg2rb status` | نمایش وضعیت سرویس‌ها و صف |
 | `tg2rb logs` | مشاهده‌ی لاگ زنده‌ی هر دو سرویس |
 | `tg2rb config` | ویرایش `.env` و اعمال تغییرات |
@@ -131,7 +151,8 @@ tg2rb
 | `worker.py` | سرویس آپلود روبیکا (چانک `1MB`، تغییر DC، پارت‌بندی و رمزگذاری) |
 | `database.py` | لایه‌ی SQLite مشترک (`WAL`) برای صف، تنظیمات، ادمین‌ها، جوین اجباری، سهمیه و آمار |
 | `install.sh` | اسکریپت نصب، آپدیت و مدیریت تعاملی سرویس‌ها (`tg2rb`) |
-| `requirements.txt` | وابستگی‌های پایتون (`telethon`، `cryptg`، `uvloop`، `pyzipper`، `rubpy==7.3.5` و...) |
+| `requirements.txt` | وابستگی‌های پین‌شده‌ی پایتون (`telethon`، `cryptg`، `uvloop`، `pyzipper`، `rubpy==7.3.5` و...) |
+| `.github/workflows/release.yml` | ورک‌فلو گیت‌هاب برای ساخت خودکار Pre-release روی `main` و ریلیز رسمی |
 | `README.md` | مستندات انگلیسی (پیش‌فرض) |
 | `README-fa.md` | مستندات فارسی |
 

@@ -73,8 +73,16 @@ Rubika Saved Messages
 
 ## Quick Install
 
+### Official Release (Stable — Recommended)
+
 ```bash
-sudo curl -fsSL https://raw.githubusercontent.com/Amirhossin1007/tg2rb/main/install.sh -o /root/install.sh && sudo bash /root/install.sh install
+sudo curl -fsSL https://github.com/Amirhossin1007/tg2rb/releases/latest/download/install.sh -o /root/install.sh && sudo bash /root/install.sh install stable
+```
+
+### Development Branch (`dev` — Latest Changes)
+
+```bash
+sudo curl -fsSL https://raw.githubusercontent.com/Amirhossin1007/tg2rb/dev/install.sh -o /root/install.sh && sudo bash /root/install.sh install dev
 ```
 
 This installs the project into `/opt/tg2rb`, sets up the Python virtual environment, configures `telegram-bot` and `rubika-worker` systemd services, and installs the `tg2rb` CLI at `/usr/local/bin/tg2rb`.
@@ -85,16 +93,24 @@ Open the interactive management panel anytime with:
 tg2rb
 ```
 
+## Release Channels
+
+| Branch / Trigger | Behavior |
+|---|---|
+| `dev` | Active development commits — **no release** is created |
+| `main` | Automatically creates a GitHub **pre-release** (`pre-YYYYMMDD-<sha>`) ready to promote |
+| `v*` tag / manual publish | Publishes an **official release** with `tg2rb-<tag>.tar.gz`, `install.sh`, and `SHA256SUMS.txt` |
+
 ## CLI Commands
 
 | Command | Description |
 |---|---|
-| `tg2rb` | Open interactive panel with live service, queue, and disk status |
+| `tg2rb` | Open interactive panel with live service, channel, queue, and disk status |
 | `tg2rb <1-10>` | Run a menu action directly by number |
-| `tg2rb install` | Full fresh installation |
-| `tg2rb update` | Pull latest commit from GitHub, update packages, restart services |
+| `tg2rb install [stable\|dev]` | Full fresh installation (official release or `dev` branch) |
+| `tg2rb update [stable\|dev]` | Update or switch channel (skips `pip install` when unchanged) and restart |
 | `tg2rb start\|stop\|restart [bot\|worker\|all]` | Control systemd services |
-| `tg2rb reinstall` | Rebuild `venv` and systemd units (keeps `.env`, DB, and sessions) |
+| `tg2rb reinstall [stable\|dev]` | Rebuild `venv` and systemd units (keeps `.env`, DB, and sessions) |
 | `tg2rb status` | Show service and queue status |
 | `tg2rb logs` | Stream live logs for both services |
 | `tg2rb config` | Edit `.env` and apply changes |
@@ -117,7 +133,8 @@ tg2rb
 | `worker.py` | Isolated Rubika upload worker (1MB chunks, DC failover, part builder, encryption) |
 | `database.py` | Shared SQLite (`WAL`) layer for queue, settings, admins, force-join, quotas, and stats |
 | `install.sh` | Installer, updater, and interactive `tg2rb` service manager |
-| `requirements.txt` | Python dependencies (`telethon`, `cryptg`, `uvloop`, `pyzipper`, `rubpy==7.3.5`, etc.) |
+| `requirements.txt` | Pinned Python dependencies (`telethon`, `cryptg`, `uvloop`, `pyzipper`, `rubpy==7.3.5`, etc.) |
+| `.github/workflows/release.yml` | GitHub Actions workflow for `main` pre-releases and official releases |
 | `README.md` | English documentation (default) |
 | `README-fa.md` | Persian documentation |
 

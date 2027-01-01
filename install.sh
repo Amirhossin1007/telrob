@@ -2,19 +2,26 @@
 # tg2rb — install, update, reinstall, manage and remove the Telegram-to-Rubika bot
 #
 # First install (only this file is downloaded; the rest of the project is cloned automatically):
-#   sudo curl -fsSL https://raw.githubusercontent.com/Amirhossin1007/tg2rb/main/install.sh -o /root/install.sh && sudo bash /root/install.sh install
+#   Official release (stable):
+#     sudo curl -fsSL https://github.com/Amirhossin1007/tg2rb/releases/latest/download/install.sh -o /root/install.sh && sudo bash /root/install.sh install stable
+#   Development branch (dev):
+#     sudo curl -fsSL https://raw.githubusercontent.com/Amirhossin1007/tg2rb/dev/install.sh -o /root/install.sh && sudo bash /root/install.sh install dev
 #
 # After install:
-#   tg2rb                menu
-#   tg2rb <number>       run the menu item with that number
-#   tg2rb install | update | reinstall | uninstall
+#   tg2rb                                      menu
+#   tg2rb <number>                             run the menu item with that number
+#   tg2rb install   [stable|dev]
+#   tg2rb update    [stable|dev]
+#   tg2rb reinstall [stable|dev]
 #   tg2rb start|stop|restart [bot|worker|all]
-#   tg2rb status | logs | config
+#   tg2rb status | logs | config | uninstall
 
 set -o pipefail
 
 REPO_URL="${TG2RB_REPO:-https://github.com/Amirhossin1007/tg2rb.git}"
+REPO_SLUG="${TG2RB_REPO_SLUG:-Amirhossin1007/tg2rb}"
 APP_DIR="${TG2RB_DIR:-/opt/tg2rb}"
+CHANNEL_FILE="$APP_DIR/.channel"
 # services run as root
 APP_USER="root"
 VENV_DIR="$APP_DIR/venv"
@@ -25,6 +32,7 @@ WORKER_SERVICE="rubika-worker"
 BOT_UNIT="/etc/systemd/system/${BOT_SERVICE}.service"
 WORKER_UNIT="/etc/systemd/system/${WORKER_SERVICE}.service"
 SVC=()
+TARGET_CHANNEL=""
 
 GREEN='\033[0;32m'; RED='\033[0;31m'; CYAN='\033[0;36m'; YELLOW='\033[1;33m'; BOLD='\033[1m'; DIM='\033[2m'; NC='\033[0m'
 info() { echo -e "  ${CYAN}●${NC} $*"; }
@@ -72,6 +80,98 @@ ensure_git() {
   apt-get update -y -qq && apt-get install -y -qq git
 }
 
+# ---------- channel helpers ----------
+
+normalize_channel() {
+  case "${1:-}" in
+    stable|release|latest|"") echo "stable" ;;
+    dev|develop|development)  echo "dev" ;;
+    *) return 1 ;;
+  esac
+}
+
+get_saved_channel() {
+  if [[ -n "${TG2RB_CHANNEL:-}" ]]; then
+    normalize_channel "$TG2RB_CHANNEL" 2>/dev/null && return 0
+  fi
+  if [[ -f "$CHANNEL_FILE" ]]; then
+    local ch
+    ch="$(tr -d '[:space:]' < "$CHANNEL_FILE" 2>/dev/null || true)"
+    normalize_channel "$ch" 2>/dev/null && return 0
+  fi
+  echo "stable"
+}
+
+save_channel() {
+  local ch="$1"
+  mkdir -p "$APP_DIR"
+  printf '%s\n' "$ch" > "$CHANNEL_FILE"
+}
+
+ask_channel() {
+  local current
+  current="$(get_saved_channel)"
+  echo
+  echo -e "  ${BOLD}Select Channel${NC}  ${DIM}(current: ${current})${NC}"
+  echo -e "   ${GREEN}1)${NC} stable   ${DIM}Official latest GitHub release (recommended)${NC}"
+  echo -e "   ${YELLOW}2)${NC} dev      ${DIM}Latest development commits from dev branch${NC}"
+  read -rp "  Channel [1/2, Enter=${current}]: " ch_choice || return 1
+  case "${ch_choice:-}" in
+    "") TARGET_CHANNEL="$current" ;;
+    1|stable|release|latest) TARGET_CHANNEL="stable" ;;
+    2|dev|develop) TARGET_CHANNEL="dev" ;;
+    *) warn "Invalid channel"; return 1 ;;
+  esac
+}
+
+fetch_latest_release_tag() {
+  local api_url="https://api.github.com/repos/${REPO_SLUG}/releases/latest"
+  local tag=""
+  if command -v curl >/dev/null 2>&1; then
+    tag="$(curl -fsSL --max-time 12 "$api_url" 2>/dev/null | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)"
+  fi
+  echo "$tag"
+}
+
+current_version_label() {
+  local ch ver
+  ch="$(get_saved_channel)"
+  if [[ -d "$APP_DIR/.git" ]]; then
+    ver="$(git -c safe.directory="$APP_DIR" -C "$APP_DIR" describe --tags --exact-match 2>/dev/null || git -c safe.directory="$APP_DIR" -C "$APP_DIR" rev-parse --short HEAD 2>/dev/null || echo "unknown")"
+  else
+    ver="unknown"
+  fi
+  echo "${ch} (${ver})"
+}
+
+checkout_channel_version() {
+  local ch="$1"
+  local g=(git -c safe.directory="$APP_DIR" -c core.fileMode=false -C "$APP_DIR")
+  if [[ "$ch" == "dev" ]]; then
+    info "Fetching latest dev branch from GitHub..."
+    "${g[@]}" fetch -q origin dev || { err "Failed to fetch dev branch from GitHub."; return 1; }
+    "${g[@]}" checkout -q -f -B dev origin/dev || { err "Failed to switch to dev branch."; return 1; }
+    save_channel "dev"
+    ok "Switched to dev ($( "${g[@]}" rev-parse --short HEAD ))"
+    return 0
+  fi
+
+  info "Checking latest official release on GitHub..."
+  local tag
+  tag="$(fetch_latest_release_tag)"
+  if [[ -z "$tag" ]]; then
+    err "No official release found on GitHub yet."
+    warn "Publish a release first, or install the dev branch with: tg2rb install dev"
+    return 1
+  fi
+  info "Fetching release ${tag}..."
+  "${g[@]}" fetch -q --tags origin || { err "Failed to fetch release tags from GitHub."; return 1; }
+  "${g[@]}" checkout -q -f "tags/${tag}" || { err "Failed to checkout release ${tag}."; return 1; }
+  save_channel "stable"
+  ok "Checked out stable release ${tag}"
+  return 0
+}
+
 # Prepares the project in APP_DIR:
 #   - already a git repo: nothing to do
 #   - existing code without git: the GitHub version is placed in the same folder;
@@ -104,7 +204,8 @@ ensure_repo() {
   ensure_git || { err "Could not install git."; return 1; }
 
   if [[ -f "$APP_DIR/bot.py" || -f "$APP_DIR/worker.py" || -f "$APP_DIR/telebot.py" || -f "$APP_DIR/rub.py" ]]; then
-    local stamp bk
+    local stamp bk ch
+    ch="${TARGET_CHANNEL:-$(get_saved_channel)}"
     stamp="$(date +%Y%m%d-%H%M%S)"
     bk="$APP_DIR/backup-$stamp"
     warn "Existing code without git found. It will be replaced with the GitHub version; the old code is saved to $bk."
@@ -113,26 +214,18 @@ ensure_repo() {
     git -C "$APP_DIR" init -q || { err "git init failed."; return 1; }
     git -C "$APP_DIR" remote remove origin 2>/dev/null
     git -C "$APP_DIR" remote add origin "$REPO_URL"
-    info "Fetching the GitHub version..."
-    git -C "$APP_DIR" fetch -q origin || { err "Fetch from GitHub failed."; return 1; }
-    local branch
-    branch="$(git -C "$APP_DIR" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)"
-    if [[ -z "$branch" ]]; then
-      git -C "$APP_DIR" remote set-head origin --auto >/dev/null 2>&1
-      branch="$(git -C "$APP_DIR" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)"
-    fi
-    branch="${branch#origin/}"
-    [[ -n "$branch" ]] || branch="main"
-    git -C "$APP_DIR" checkout -q -f -B "$branch" "origin/$branch" || { err "Could not apply the GitHub version."; return 1; }
+    checkout_channel_version "$ch" || return 1
     configure_sparse_checkout
     ok "Code updated to the GitHub version (settings, database and sessions untouched)"
     return 0
   fi
 
   mkdir -p "$(dirname "$APP_DIR")"
+  local ch="${TARGET_CHANNEL:-$(get_saved_channel)}"
   info "Cloning the project from GitHub ($REPO_URL)..."
   if git clone -q "$REPO_URL" "$APP_DIR"; then
     configure_sparse_checkout
+    checkout_channel_version "$ch" || return 1
     ok "Project cloned to $APP_DIR"
   else
     err "Clone failed. Check your internet connection or the repository URL."
@@ -322,7 +415,14 @@ write_units() {
 }
 
 do_install() {
+  local ch_arg="${1:-}"
+  if [[ -n "$ch_arg" ]]; then
+    TARGET_CHANNEL="$(normalize_channel "$ch_arg")" || { err "Unknown channel: $ch_arg (use stable or dev)"; return 1; }
+  elif [[ -z "$TARGET_CHANNEL" ]]; then
+    TARGET_CHANNEL="$(get_saved_channel)"
+  fi
   ensure_repo || return 1
+  checkout_channel_version "$TARGET_CHANNEL" || return 1
   check_app_files || return 1
   install_packages || return 1
   setup_venv || return 1
@@ -348,8 +448,14 @@ do_install() {
 }
 
 do_reinstall() {
+  local ch_arg="${1:-}"
+  if [[ -n "$ch_arg" ]]; then
+    TARGET_CHANNEL="$(normalize_channel "$ch_arg")" || { err "Unknown channel: $ch_arg (use stable or dev)"; return 1; }
+  elif [[ -z "$TARGET_CHANNEL" ]]; then
+    TARGET_CHANNEL="$(get_saved_channel)"
+  fi
   ensure_repo || return 1
-  warn "Reinstall: the virtualenv and services will be rebuilt."
+  warn "Reinstall (${TARGET_CHANNEL}): the virtualenv and services will be rebuilt."
   info "Settings (.env), user sessions and queue.db are kept."
   read -rp "Continue? [y/N]: " a
   [[ "$a" =~ ^[Yy]$ ]] || { info "Cancelled."; return 0; }
@@ -358,7 +464,7 @@ do_reinstall() {
   rm -rf "$VENV_DIR"
   rm -f "$BOT_UNIT" "$WORKER_UNIT"
   systemctl daemon-reload
-  do_install
+  do_install "$TARGET_CHANNEL"
 }
 
 # ---------- update and operations ----------
@@ -380,15 +486,20 @@ do_update() {
   need_installed || return 1
   check_app_files || return 1
 
+  local ch_arg="${1:-}"
+  local ch
+  if [[ -n "$ch_arg" ]]; then
+    ch="$(normalize_channel "$ch_arg")" || { err "Unknown channel: $ch_arg (use stable or dev)"; return 1; }
+  else
+    ch="$(get_saved_channel)"
+  fi
+
   local before after
   before="$(md5sum "$APP_DIR/install.sh" | cut -d' ' -f1)"
-  info "Fetching the latest version from GitHub..."
-  if ! git -c safe.directory="$APP_DIR" -c core.fileMode=false -C "$APP_DIR" pull --ff-only; then
-    err "git pull failed (probably local changes, or a private repo without access)."
+  if ! checkout_channel_version "$ch"; then
     warn "Settings (.env), database and sessions were not touched."
     return 1
   fi
-  ok "Code updated"
   after="$(md5sum "$APP_DIR/install.sh" | cut -d' ' -f1)"
   if [[ "$before" != "$after" ]]; then
     info "tg2rb itself was updated; continuing with the new version..."
@@ -421,6 +532,7 @@ do_status() {
   for s in "$BOT_SERVICE" "$WORKER_SERVICE"; do
     printf "%-18s %-10s %s\n" "$s" "$(systemctl is-active "$s" 2>/dev/null || true)" "$(systemctl is-enabled "$s" 2>/dev/null || true)"
   done
+  echo "Channel: $(current_version_label)"
   if [[ -f "$APP_DIR/queue.db" && -x "$VENV_DIR/bin/python" ]]; then
     "$VENV_DIR/bin/python" - "$APP_DIR" << 'PYEOF' 2>/dev/null || echo "Queue DB: unavailable"
 import sys
@@ -490,10 +602,10 @@ Usage: tg2rb
 
   tg2rb                     interactive menu
   tg2rb <number>            run the menu item with that number (e.g. tg2rb 7 = status)
-  tg2rb install             install (clone project + full setup)
-  tg2rb update              update from GitHub and Python packages
-  tg2rb reinstall           rebuild the virtualenv and services (settings and sessions kept)
-  tg2rb uninstall           remove the services and the tg2rb command
+  tg2rb install   [stable|dev]   install official release or dev branch
+  tg2rb update    [stable|dev]   update (or switch channel) and restart
+  tg2rb reinstall [stable|dev]   rebuild venv and services (settings and sessions kept)
+  tg2rb uninstall                remove the services and the tg2rb command
   tg2rb start   [bot|worker|all]
   tg2rb stop    [bot|worker|all]
   tg2rb restart [bot|worker|all]
@@ -551,11 +663,12 @@ menu() {
     echo -e "${CYAN}│${NC}  ${BOLD}tg2rb${NC}  ${DIM}•${NC}  Telegram → Rubika Relay Manager            ${CYAN}│${NC}"
     echo -e "${CYAN}╰──────────────────────────────────────────────────────╯${NC}"
     if is_installed; then
-      echo -e "  ${DIM}Bot:${NC}   $(badge_for_svc "$BOT_SERVICE")    ${DIM}Worker:${NC} $(badge_for_svc "$WORKER_SERVICE")"
-      echo -e "  ${DIM}Queue:${NC} ${YELLOW}$(menu_queue_line)${NC}"
-      echo -e "  ${DIM}Disk:${NC}  ${DIM}$(menu_disk_line)${NC}"
+      echo -e "  ${DIM}Bot:${NC}     $(badge_for_svc "$BOT_SERVICE")    ${DIM}Worker:${NC} $(badge_for_svc "$WORKER_SERVICE")"
+      echo -e "  ${DIM}Channel:${NC} ${CYAN}$(current_version_label)${NC}"
+      echo -e "  ${DIM}Queue:${NC}   ${YELLOW}$(menu_queue_line)${NC}"
+      echo -e "  ${DIM}Disk:${NC}    ${DIM}$(menu_disk_line)${NC}"
     else
-      echo -e "  ${DIM}Status:${NC} ${YELLOW}not installed${NC}"
+      echo -e "  ${DIM}Status:${NC}  ${YELLOW}not installed${NC}"
     fi
     echo -e "${DIM}  ──────────────────────────────────────────────────────${NC}"
     echo
@@ -582,12 +695,12 @@ menu() {
     echo
     read -rp "  Choose [0-10]: " c || exit 0
     case "$c" in
-      1)  do_install ;;
-      2)  do_update ;;
+      1)  ask_channel && do_install "$TARGET_CHANNEL" ;;
+      2)  ask_channel && do_update "$TARGET_CHANNEL" ;;
       3)  ask_service && svc_action start ;;
       4)  ask_service && svc_action stop ;;
       5)  ask_service && svc_action restart ;;
-      6)  do_reinstall ;;
+      6)  ask_channel && do_reinstall "$TARGET_CHANNEL" ;;
       7)  do_status ;;
       8)  do_logs ;;
       9)  do_config ;;
@@ -644,9 +757,9 @@ main() {
         menu
       fi
       ;;
-    install)   do_install ;;
-    update)    do_update ;;
-    reinstall) do_reinstall ;;
+    install)   do_install "${2:-}" ;;
+    update)    do_update "${2:-}" ;;
+    reinstall) do_reinstall "${2:-}" ;;
     uninstall) do_uninstall ;;
     start|stop|restart)
       pick_services "${2:-all}" && svc_action "$cmd" ;;
