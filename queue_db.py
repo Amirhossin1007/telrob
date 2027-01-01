@@ -1,4 +1,3 @@
-# queue_db.py
 """
 Shared SQLite database layer for telebot.py and rub.py.
 - WAL mode + BEGIN IMMEDIATE transactions (race-free across processes).
@@ -20,8 +19,8 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "queue.db"
 
-AUTO_SPLIT_THRESHOLD_BYTES = 99 * 1000 * 1000   # 99 MB
-MAX_SPLIT_PART_BYTES = 95 * 1000 * 1000         # 95 MB hard cap per uploaded .zip
+AUTO_SPLIT_THRESHOLD_BYTES = 99 * 1000 * 1000
+MAX_SPLIT_PART_BYTES = 95 * 1000 * 1000
 ZIP_WRAPPER_OVERHEAD_BYTES = 16 * 1024
 MIN_SPLIT_PART_MB = 20
 MAX_SPLIT_PART_MB = 95
@@ -51,8 +50,6 @@ DEFAULT_SETTINGS = {
     "global_daily_quota_mb": "0",
 }
 
-
-# ─── Formatting helpers ──────────────────────────────────────────────────────
 
 def escape_html(value: Any) -> str:
     if value is None:
@@ -200,8 +197,6 @@ def format_part_sizes_summary(part_sizes: List[int]) -> str:
     return f"{len(part_sizes)} پارت (حدود {format_size(first)}، آخری: {format_size(last)})"
 
 
-# ─── Per-part state helpers ──────────────────────────────────────────────────
-
 def make_initial_parts_state(total_parts: int) -> Dict[str, str]:
     total_parts = max(int(total_parts or 1), 1)
     return {str(i): "pending" for i in range(1, total_parts + 1)}
@@ -268,8 +263,6 @@ def format_parts_strip(state: Dict[str, str], total_parts: int, active_part: int
     return "  ".join(items)
 
 
-# ─── Connection & transactions ───────────────────────────────────────────────
-
 def _connect() -> sqlite3.Connection:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(DB_PATH), timeout=30.0, isolation_level=None)
@@ -315,8 +308,6 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, definition
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
         print(f"[DB] Added column {table}.{column}", flush=True)
 
-
-# ─── Schema init & safe migration ────────────────────────────────────────────
 
 def init_db() -> None:
     conn = _connect()
@@ -392,7 +383,6 @@ def init_db() -> None:
             )
         """)
 
-        # Migrations for older queue.db files
         _ensure_column(conn, "users", "split_enabled", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "users", "split_part_mb", "INTEGER NOT NULL DEFAULT 95")
         _ensure_column(conn, "users", "rubika_name", "TEXT")
@@ -443,8 +433,6 @@ def init_db() -> None:
     finally:
         conn.close()
 
-
-# ─── Global admin settings ───────────────────────────────────────────────────
 
 def get_global_settings() -> Dict[str, Any]:
     with _ro() as conn:
@@ -538,8 +526,6 @@ def are_uploads_paused() -> bool:
     return bool(row and row["value"] == "1")
 
 
-# ─── Admins management ───────────────────────────────────────────────────────
-
 def get_db_admins() -> List[Dict[str, Any]]:
     with _ro() as conn:
         rows = conn.execute(
@@ -569,8 +555,6 @@ def remove_db_admin(user_id: int) -> bool:
         cur = conn.execute("DELETE FROM admins WHERE user_id = ?", (int(user_id),))
         return cur.rowcount > 0
 
-
-# ─── Force-join channels management ──────────────────────────────────────────
 
 def get_force_channels(only_enabled: bool = False) -> List[Dict[str, Any]]:
     sql = "SELECT id, channel_ref, title, sort_order, is_enabled, created_at FROM force_channels"
@@ -641,8 +625,6 @@ def move_force_channel(channel_id: int, direction: str) -> bool:
         return True
 
 
-# ─── Quotas & broadcast helpers ──────────────────────────────────────────────
-
 def get_user_daily_used_bytes(user_id: int, window_seconds: int = 86400) -> int:
     cutoff = time.time() - max(int(window_seconds), 60)
     with _ro() as conn:
@@ -667,8 +649,6 @@ def get_broadcast_user_ids() -> List[int]:
         ).fetchall()
     return [int(r["user_id"]) for r in rows]
 
-
-# ─── Users management ────────────────────────────────────────────────────────
 
 def touch_user(user_id: int) -> None:
     now = time.time()
@@ -817,8 +797,6 @@ def get_user_detail(user_id: int) -> Optional[Dict[str, Any]]:
     return d
 
 
-# ─── Single-slot task management ─────────────────────────────────────────────
-
 def get_user_slot_task(user_id: int) -> Optional[Dict[str, Any]]:
     placeholders = ",".join("?" for _ in SLOT_STATUSES)
     with _ro() as conn:
@@ -960,8 +938,6 @@ def set_task_file(task_id: int, stored_name: str, file_path: str) -> None:
         )
 
 
-# ─── Download lifecycle ──────────────────────────────────────────────────────
-
 def claim_next_download_for_user(user_id: int) -> Optional[Dict[str, Any]]:
     now = time.time()
     with _tx() as conn:
@@ -1060,8 +1036,6 @@ def mark_task_queued(
         return pos or 1
 
 
-# ─── Upload lifecycle (FIFO, per-part resumable) ─────────────────────────────
-
 def claim_next_upload() -> Optional[Dict[str, Any]]:
     now = time.time()
     with _tx() as conn:
@@ -1100,8 +1074,6 @@ def claim_next_upload() -> Optional[Dict[str, Any]]:
             if not live_rows:
                 return None
 
-            # Hybrid FIFO + fair round-robin:
-            # Tasks queued within 5 minutes of the oldest task interleave by least-recent part upload.
             oldest_q = float(live_rows[0]["queued_at"] or live_rows[0]["created_at"] or now)
             window_rows = [
                 r for r in live_rows
@@ -1396,8 +1368,6 @@ def mark_task_cancelled(task_id: int) -> None:
         )
 
 
-# ─── Retry, cancel, delete, logout ───────────────────────────────────────────
-
 def retry_failed_task(
     task_id: int,
     requester_id: int,
@@ -1541,8 +1511,6 @@ def is_cancel_requested(task_id: int) -> bool:
             return True
         return bool(row["cancel_requested"]) or row["status"] == "cancelled"
 
-
-# ─── Queries & recovery ──────────────────────────────────────────────────────
 
 def _queue_position_on_conn(conn: sqlite3.Connection, task_id: int) -> Tuple[int, int]:
     target = conn.execute(
@@ -1759,8 +1727,6 @@ def recover_interrupted_uploads() -> List[Dict[str, Any]]:
             recovered.append(d)
     return recovered
 
-
-# ─── Lightweight overall stats ───────────────────────────────────────────────
 
 def get_user_tasks_page(
     user_id: int,

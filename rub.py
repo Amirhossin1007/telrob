@@ -1,4 +1,3 @@
-# rub.py
 """
 Rubika upload worker:
 - Strictly FIFO queue powered by queue_db.py (SQLite WAL), respecting admin pause flag.
@@ -72,8 +71,6 @@ def _handle_signal(signum, _frame):
     _shutdown = True
 
 
-# ─── Session helpers ─────────────────────────────────────────────────────────
-
 def _session_exists(session_name: str) -> bool:
     if not session_name:
         return False
@@ -102,8 +99,6 @@ def _remove_session_files(session_name: str) -> None:
             except Exception as e:
                 print(f"[Worker] Failed to remove session file {p.name}: {e}", flush=True)
 
-
-# ─── Error classification ────────────────────────────────────────────────────
 
 def _classify_error(error_str: str, timeout_sec: int = PART_UPLOAD_TIMEOUT_SEC) -> Tuple[str, str, bool]:
     low = (error_str or "").lower()
@@ -198,8 +193,6 @@ def _classify_error(error_str: str, timeout_sec: int = PART_UPLOAD_TIMEOUT_SEC) 
         True,
     )
 
-
-# ─── Bot API HTTP helpers ────────────────────────────────────────────────────
 
 def _inline_cancel_markup(task_id: int) -> dict:
     return {
@@ -310,8 +303,6 @@ def _tg_api_send(
         print(f"[tg_api_send] Exception: {e}", flush=True)
     return None
 
-
-# ─── Rubpy upload patch (rubpy==7.3.5, tuned for 60s hard timeout) ──────────
 
 def _patch_rubpy_upload(rub_client, timeout_sec: int = PART_UPLOAD_TIMEOUT_SEC) -> None:
     async def _patched_upload_file(
@@ -496,8 +487,6 @@ def _upload_worker_proc(file_path: str, caption: str, session_name: str, timeout
         conn.close()
 
 
-# ─── Streaming part wrapper ──────────────────────────────────────────────────
-
 def _build_part_zip(
     source_path: Path,
     part_zip_path: Path,
@@ -564,8 +553,6 @@ def _build_part_zip(
         raise RuntimeError(f"Generated empty part archive: {part_zip_path.name}")
     return size
 
-
-# ─── Message formatting ──────────────────────────────────────────────────────
 
 def _format_upload_text(
     task_id: int,
@@ -724,8 +711,6 @@ def _remove_file_quiet(path: Optional[Path]) -> None:
         print(f"[Worker] Failed to delete {path}: {e}", flush=True)
 
 
-# ─── Task processor ──────────────────────────────────────────────────────────
-
 def process_task(task: Dict[str, Any]) -> None:
     task_id = int(task["id"])
     chat_id = int(task.get("chat_id") or 0)
@@ -811,7 +796,6 @@ def process_task(task: Dict[str, Any]) -> None:
         if slice_bytes > max_safe_slice:
             slice_bytes = max_safe_slice
 
-        # Resolve definitive split plan from real file size + DB flags/part count
         if slice_bytes <= 0 and ((force_split_enabled and file_size > db.AUTO_SPLIT_THRESHOLD_BYTES) or split_enabled_flag):
             calc_slice, calc_parts, _ = db.compute_split_plan(
                 file_size, split_enabled_flag, split_part_mb_cfg, force_split=force_split_enabled
@@ -853,7 +837,6 @@ def process_task(task: Dict[str, Any]) -> None:
         uploaded_names: List[str] = []
         uploaded_this_run = 0
 
-        # Upload every unfinished part strictly in order until none remain
         while True:
             part_idx = db.first_unfinished_part(parts_state, total_parts)
             if part_idx == 0:
@@ -895,7 +878,6 @@ def process_task(task: Dict[str, Any]) -> None:
                     part_size = file_size
                     part_caption = base_caption
                 else:
-                    # Clean P1, P2, ... naming right before .zip
                     part_display_name = f"{stem}_P{part_idx}.zip"
                     inner_name = f"{display_name}.{part_idx:03d}"
                     temp_part_zip = PARTS_DIR / part_display_name
@@ -1047,7 +1029,6 @@ def process_task(task: Dict[str, Any]) -> None:
                 if temp_part_zip is not None:
                     _remove_file_quiet(temp_part_zip)
 
-        # Post-loop integrity guard: never declare completion unless every part is done
         done_cnt, failed_cnt, pending_cnt = db.count_parts_state(parts_state, total_parts)
         all_done = all(parts_state.get(str(i)) == "done" for i in range(1, total_parts + 1))
         if not all_done or done_cnt != total_parts or failed_cnt > 0 or pending_cnt > 0:
@@ -1244,8 +1225,6 @@ def process_task(task: Dict[str, Any]) -> None:
                 ),
             )
 
-
-# ─── Startup cleanup & main loop ─────────────────────────────────────────────
 
 def _cleanup_temp_parts() -> None:
     if not PARTS_DIR.exists():

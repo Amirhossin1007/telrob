@@ -1,4 +1,3 @@
-# telebot.py
 """
 Telegram-to-Rubika relay bot:
 - Saved Messages ("me") only.
@@ -447,8 +446,6 @@ async def bot_api_edit(
     return False
 
 
-# ─── Telegram bot session ────────────────────────────────────────────────────
-
 def _load_session() -> StringSession:
     if SESSION_FILE.exists():
         saved = SESSION_FILE.read_text(encoding="utf-8").strip()
@@ -489,8 +486,6 @@ async def send_error_report(stage: str, detail: str, error: str) -> None:
     except Exception:
         pass
 
-
-# ─── Rubika per-user session helpers ─────────────────────────────────────────
 
 def get_user_session_path(user_id: int) -> Path:
     return SESSIONS_DIR / f"{user_id}"
@@ -658,8 +653,6 @@ def _get_disk_free_line() -> str:
         return "💾 فضای آزاد دیسک: نامشخص"
 
 
-# ─── Smart ZIP packaging ─────────────────────────────────────────────────────
-
 def _generate_zip_password(length: int = 8) -> str:
     alphabet = string.ascii_letters + string.digits
     return "".join(secrets.choice(alphabet) for _ in range(length))
@@ -728,8 +721,6 @@ def _create_zip_sync(
     source_path.unlink(missing_ok=True)
     return zip_path
 
-
-# ─── Keyboards & UI builders ─────────────────────────────────────────────────
 
 def is_admin_user(user_id: int) -> bool:
     uid = int(user_id)
@@ -1162,8 +1153,6 @@ def get_media_info(message: Message) -> Optional[Dict[str, Any]]:
     return None
 
 
-# ─── Admin settings view ─────────────────────────────────────────────────────
-
 async def show_admin_settings(chat_id: int, edit_msg_id: Optional[int] = None, section: str = "main") -> None:
     s = db.get_global_settings()
     if section == "files":
@@ -1352,8 +1341,6 @@ async def _run_broadcast_task(admin_chat_id: int, from_chat_id: int, msg_id: int
         _broadcast_running = False
 
 
-# ─── Account management (response-first) ──────────────────────────────────────
-
 async def show_account_management(chat_id: int, user_id: int, edit_msg_id: Optional[int] = None) -> None:
     if not user_has_session(user_id):
         text = (
@@ -1452,8 +1439,6 @@ async def show_account_management(chat_id: int, user_id: int, edit_msg_id: Optio
 
     asyncio.create_task(_fetch_and_update())
 
-
-# ─── My file view (user) ─────────────────────────────────────────────────────
 
 def _short_status_icon(status: str) -> str:
     if status == "done":
@@ -1565,8 +1550,6 @@ async def show_my_files(chat_id: int, user_id: int, edit_msg_id: Optional[int] =
     else:
         await bot_api_send(chat_id, text, reply_markup=markup)
 
-
-# ─── Admin Users (interactive inline buttons + detail card) ──────────────────
 
 async def show_admin_users(chat_id: int, page: int = 0, edit_msg_id: Optional[int] = None) -> None:
     users, total = db.get_users_page(page=page, page_size=USERS_PER_PAGE)
@@ -1699,8 +1682,6 @@ async def show_admin_user_detail(
     else:
         await bot_api_send(chat_id, text, reply_markup=markup)
 
-
-# ─── Admin Queue & Task Detail ───────────────────────────────────────────────
 
 async def show_admin_queue(chat_id: int, edit_msg_id: Optional[int] = None) -> None:
     tasks = db.get_all_active_tasks()
@@ -1862,8 +1843,6 @@ async def show_admin_stats(chat_id: int) -> None:
     )
     await bot_api_send(chat_id, text, reply_markup=get_admin_panel_keyboard())
 
-
-# ─── Parallel MTProto download ───────────────────────────────────────────────
 
 def _get_file_location(message):
     media = message.media
@@ -2134,13 +2113,11 @@ async def progress_display_task(
                 if ema_speed <= 0:
                     ema_speed = inst_speed
                 else:
-                    # React slower to sudden drops so a brief hiccup doesn't skew ETA
                     alpha = 0.20 if inst_speed >= ema_speed else 0.10
                     ema_speed = alpha * inst_speed + (1.0 - alpha) * ema_speed
             elif current > 0:
                 if stall_since is None:
                     stall_since = now
-                # Brief stall: blend gently toward overall average without zeroing out
                 avg_so_far = current / max(now - start_time, 0.1)
                 ema_speed = 0.90 * ema_speed + 0.10 * avg_so_far if ema_speed > 0 else avg_so_far
 
@@ -2156,15 +2133,12 @@ async def progress_display_task(
                 smooth_remaining = target_eta
                 first_calc = False
             else:
-                # Always bias toward counting down naturally with wall clock
                 smooth_remaining = max(smooth_remaining - wall_dt, 0.0)
                 diff = target_eta - smooth_remaining
                 if diff < 0:
-                    # Faster than expected: glide down smoothly
                     slow_streak = 0
                     smooth_remaining = max(smooth_remaining + diff * 0.35, 0.0)
                 else:
-                    # Slower than expected: only raise ETA on a sustained slowdown, capped gently
                     deadband = max(smooth_remaining * 0.15, 5.0)
                     if diff > deadband:
                         slow_streak += 1
@@ -2462,8 +2436,6 @@ async def _run_single_download(task: Dict[str, Any]) -> None:
             slice_bytes, total_parts, _ = db.compute_split_plan(
                 final_size, split_enabled, split_part_mb, force_split=force_split_on
             )
-            # Guard: if compression shrank a multi-part file down to 1 part while safe_mode is ON,
-            # ensure the single uploaded file is actually encrypted!
             if safe_mode and zip_password and total_parts <= 1 and not zip_already_encrypted:
                 enc_name = f"{Path(prepared_name).stem}_safe.zip"
                 enc_path = DOWNLOAD_DIR / enc_name
@@ -2671,15 +2643,12 @@ async def _start_or_prompt_replace(
     _ensure_user_download_worker(user_id)
 
 
-# ─── Background monitors ─────────────────────────────────────────────────────
-
 async def queue_position_monitor() -> None:
     while True:
         try:
             all_active = db.get_all_active_tasks()
             uploading_tasks = [t for t in all_active if t["status"] == "uploading"]
             queued_tasks = [t for t in all_active if t["status"] == "queued"]
-            # Display fair order matching claim_next_upload()
             if queued_tasks:
                 oldest_q = min(float(t.get("queued_at") or t.get("created_at") or 0.0) for t in queued_tasks)
                 queued_tasks.sort(
@@ -2839,8 +2808,6 @@ async def _cancel_active_step(chat_id: int, user_id: int) -> bool:
         return True
     return False
 
-
-# ─── Rubika login flow ───────────────────────────────────────────────────────
 
 async def _abort_login_if_active(user_id: int) -> None:
     st = login_state.pop(user_id, None)
@@ -3134,8 +3101,6 @@ async def handle_login_otp_input(event) -> None:
                 reply_markup=get_main_keyboard(is_admin_user(user_id)),
             )
 
-
-# ─── Telegram event handlers ─────────────────────────────────────────────────
 
 @client.on(events.NewMessage(pattern=r"^/start$"))
 async def start_handler(event: events.NewMessage.Event):
@@ -3479,7 +3444,6 @@ async def text_handler(event: events.NewMessage.Event):
         await _cancel_active_step(event.chat_id, user_id)
         return
 
-    # Capture active admin step BEFORE checking menu buttons
     if is_admin_user(user_id) and user_id in admin_input_state:
         ast_data = admin_input_state[user_id]
         mode = ast_data.get("mode")
@@ -3736,7 +3700,6 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         await _ans("پیام دیگر در دسترس نیست.", alert=True)
         return
 
-    # ─── Main inline navigation (in-place edit) ───
     if data == "nav_home":
         await _ans()
         await _abort_login_if_active(user_id)
@@ -3999,7 +3962,6 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         )
         return
 
-    # ─── Informational alerts ───
     if data == "split_locked":
         await _ans(
             "حجم این فایل بالای 99MB است. به دلیل محدودیت روبیکا، پارت‌بندی برای امکان آپلود حتماً باید فعال باشد.",
@@ -4011,7 +3973,6 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         await _ans("این فایل خودش ZIP است و نیازی به فشرده‌سازی مجدد ندارد.", alert=True)
         return
 
-    # ─── Account ───
     if data == "acct_add":
         if user_has_session(user_id):
             await _ans("اکانت شما هم‌اکنون متصل است.", alert=True)
@@ -4077,7 +4038,6 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         await show_account_management(event.chat_id, user_id, edit_msg_id=message.id)
         return
 
-    # ─── Phone confirm ───
     if data == "phone_confirm_yes":
         state = login_state.get(user_id, {})
         if state.get("state") != "phone_confirm":
@@ -4104,7 +4064,6 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         await bot_api_edit(event.chat_id, message.id, "✏️ شماره را دوباره وارد کنید.", reply_markup=_empty_inline())
         return
 
-    # ─── Per-file ZIP & Split toggles ───
     if data.startswith("toggle_file_zip:"):
         try:
             original_msg_id = int(data.split(":", 1)[1])
@@ -4281,7 +4240,6 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         )
         return
 
-    # ─── Send / Replace / Cancel before download ───
     if data.startswith("send_save:"):
         try:
             original_msg_id = int(data.split(":", 1)[1])
@@ -4364,7 +4322,6 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         )
         return
 
-    # ─── User refresh & pagination ───
     if data == "myfiles_refresh" or data.startswith("myfiles_page:"):
         page = 0
         if data.startswith("myfiles_page:"):
@@ -4376,7 +4333,6 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         await show_my_files(event.chat_id, user_id, edit_msg_id=message.id, page=page)
         return
 
-    # ─── Admin global settings ───
     if data == "adm_toggle_zip":
         if not is_admin:
             await _ans("دسترسی ندارید.", alert=True)
@@ -4471,7 +4427,6 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         await show_admin_settings(event.chat_id, edit_msg_id=message.id)
         return
 
-    # ─── Admin users & actions ───
     if data.startswith("adm_users:"):
         if not is_admin:
             await _ans("دسترسی ندارید.", alert=True)
@@ -4597,7 +4552,6 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         await show_admin_user_detail(event.chat_id, target_uid, back_page=back_page, edit_msg_id=message.id)
         return
 
-    # ─── Admin queue & task detail ───
     if data == "adm_queue":
         if not is_admin:
             await _ans("دسترسی ندارید.", alert=True)
@@ -4648,7 +4602,6 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         await show_admin_task_detail(event.chat_id, task_id, edit_msg_id=message.id)
         return
 
-    # ─── Retry failed part/file ───
     if data.startswith("retry_task:"):
         try:
             task_id = int(data.split(":", 1)[1])
@@ -4726,7 +4679,6 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
                 await show_my_files(event.chat_id, user_id, edit_msg_id=message.id)
         return
 
-    # ─── Cancel or delete task ───
     if data.startswith("cancel_task:") or data.startswith("delete_task:"):
         try:
             task_id = int(data.split(":", 1)[1])
@@ -4782,8 +4734,6 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
             else:
                 await show_my_files(event.chat_id, user_id, edit_msg_id=message.id)
 
-
-# ─── Startup recovery & main ─────────────────────────────────────────────────
 
 async def _notify_recovered_downloads(recovered: List[Dict[str, Any]]) -> None:
     for t in recovered:
