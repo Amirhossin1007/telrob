@@ -303,6 +303,44 @@ async def bot_api_get_chat(chat_id_or_username: str) -> Optional[Dict[str, Any]]
     return None
 
 
+_cached_bot_id: Optional[int] = None
+
+
+async def bot_api_get_bot_id() -> Optional[int]:
+    global _cached_bot_id
+    if _cached_bot_id:
+        return _cached_bot_id
+    try:
+        session = await _get_http_session()
+        async with session.get(
+            f"{TG_API_BASE}/getMe",
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as resp:
+            data = await resp.json()
+            if data.get("ok"):
+                _cached_bot_id = int(data["result"]["id"])
+                return _cached_bot_id
+    except Exception:
+        pass
+    return None
+
+
+async def bot_api_get_member_status(chat_id_or_username: str, user_id: int) -> Optional[str]:
+    try:
+        session = await _get_http_session()
+        async with session.get(
+            f"{TG_API_BASE}/getChatMember",
+            params={"chat_id": chat_id_or_username, "user_id": int(user_id)},
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as resp:
+            data = await resp.json()
+            if data.get("ok"):
+                return str(data.get("result", {}).get("status") or "")
+    except Exception:
+        pass
+    return None
+
+
 async def bot_api_is_member(chat_id_or_username: str, user_id: int) -> Optional[bool]:
     """Returns True if member, False if not member, None if API check failed."""
     try:
@@ -3207,53 +3245,6 @@ async def text_handler(event: events.NewMessage.Event):
         await bot_api_send(event.chat_id, "🚫 دسترسی شما به این ربات مسدود شده است.")
         return
 
-    if text in ("👤 مدیریت اکانت", "مدیریت اکانت"):
-        await _abort_login_if_active(user_id)
-        await show_account_management(event.chat_id, user_id)
-        return
-
-    if text in ("📋 فایل من", "فایل من"):
-        await _abort_login_if_active(user_id)
-        await show_my_files(event.chat_id, user_id)
-        return
-
-    if is_admin_user(user_id):
-        if text in ("🛠 پنل مدیریت", "پنل مدیریت"):
-            await _abort_login_if_active(user_id)
-            await show_admin_panel(event.chat_id)
-            return
-        if text in ("📊 آمار کلی", "آمار کلی"):
-            await show_admin_stats(event.chat_id)
-            return
-        if text in ("👥 کاربران", "کاربران"):
-            await show_admin_users(event.chat_id, page=0)
-            return
-        if text in ("📋 صف آپلود", "صف آپلود"):
-            await show_admin_queue(event.chat_id)
-            return
-        if text in ("📣 ارسال همگانی", "ارسال همگانی"):
-            await show_admin_broadcast_menu(event.chat_id)
-            return
-        if text in ("🔐 جوین اجباری", "جوین اجباری"):
-            await show_admin_force_join(event.chat_id)
-            return
-        if text in ("👑 ادمین‌ها", "ادمین‌ها"):
-            await show_admin_admins(event.chat_id)
-            return
-        if text in ("⚙️ تنظیمات سیستم", "تنظیمات سیستم"):
-            await show_admin_settings(event.chat_id)
-            return
-        if text in ("🔙 بازگشت", "بازگشت"):
-            admin_input_state.pop(user_id, None)
-            broadcast_state.pop(user_id, None)
-            await bot_api_send(event.chat_id, "🏠", reply_markup=_remove_reply_kb())
-            await bot_api_send(
-                event.chat_id,
-                _main_menu_text(),
-                reply_markup=get_main_keyboard(True),
-            )
-            return
-
     if text in ("🛑 انصراف", "انصراف") and (user_id in login_state or user_id in edit_state or user_id in admin_input_state):
         if user_id in login_state:
             await _abort_login_if_active(user_id)
@@ -3267,14 +3258,16 @@ async def text_handler(event: events.NewMessage.Event):
         await bot_api_send(event.chat_id, "🛑 عملیات لغو شد.")
         return
 
+    # Capture active admin step BEFORE checking menu buttons
     if is_admin_user(user_id) and user_id in admin_input_state:
-        ast_data = admin_input_state.pop(user_id)
+        ast_data = admin_input_state[user_id]
         mode = ast_data.get("mode")
         if mode == "add_admin":
             raw_uid = db.to_ascii_digits(text).strip()
             if not raw_uid.isdigit():
-                await bot_api_send(event.chat_id, "⚠️ آیدی باید فقط عدد باشد.")
+                await bot_api_send(event.chat_id, "⚠️ آیدی باید فقط عدد باشد. دوباره بفرستید (یا «انصراف»):")
                 return
+            admin_input_state.pop(user_id, None)
             new_uid = int(raw_uid)
             added = db.add_db_admin(new_uid, added_by=user_id)
             await bot_api_send(
@@ -3283,24 +3276,60 @@ async def text_handler(event: events.NewMessage.Event):
             )
             await show_admin_admins(event.chat_id)
             return
-        if mode == "add_channel":
+        if mode == "add_channel_title":
+            title = text.strip()[:60]
+            if len(title) < 2:
+                await bot_api_send(event.chat_id, "⚠️ اسم کانال باید حداقل ۲ حرف باشد. دوباره بفرستید (یا «انصراف»):")
+                return
+            admin_input_state[user_id] = {"mode": "add_channel_ref", "title": title}
+            await bot_api_send(
+                event.chat_id,
+                (
+                    f"✅ نام کانال ثبت شد: <b>{db.escape_html(title)}</b>\n\n"
+                    "حالا یوزرنیم یا لینک کانال را بفرستید (مثلاً <code>@mychannel</code> یا <code>https://t.me/mychannel</code>).\n"
+                    "قبل از افزودن، ادمین بودن ربات بررسی می‌شود. (یا «انصراف»)"
+                ),
+            )
+            return
+        if mode == "add_channel_ref":
+            custom_title = ast_data.get("title") or ""
             ref = _normalize_channel_ref(text)
             if not ref:
                 await bot_api_send(
                     event.chat_id,
-                    "⚠️ فرمت کانال نامعتبر است. نمونه: <code>@mychannel</code> یا لینک <code>https://t.me/mychannel</code>",
+                    "⚠️ فرمت کانال نامعتبر است. نمونه: <code>@mychannel</code> یا <code>https://t.me/mychannel</code>\nدوباره بفرستید (یا «انصراف»):",
                 )
                 return
             info = await bot_api_get_chat(ref)
-            title = (info or {}).get("title") or ref
-            cid = db.add_force_channel(ref, title=title)
+            if not info:
+                await bot_api_send(
+                    event.chat_id,
+                    "⚠️ کانال پیدا نشد یا ربات به آن دسترسی ندارد. ابتدا ربات را در کانال ادمین کنید و دوباره لینک/یوزرنیم را بفرستید (یا «انصراف»).",
+                )
+                return
+            bot_id = await bot_api_get_bot_id()
+            if bot_id:
+                bot_status = await bot_api_get_member_status(ref, bot_id)
+                if bot_status not in ("administrator", "creator"):
+                    await bot_api_send(
+                        event.chat_id,
+                        "⚠️ ربات در این کانال <b>ادمین نیست</b>. ابتدا ربات را ادمین کنید و دوباره لینک/یوزرنیم را بفرستید (یا «انصراف»).",
+                    )
+                    return
+            admin_input_state.pop(user_id, None)
+            final_title = custom_title or info.get("title") or ref
+            cid = db.add_force_channel(ref, title=final_title)
             if cid is None:
                 await bot_api_send(event.chat_id, "ℹ️ این کانال قبلاً اضافه شده است.")
             else:
-                await bot_api_send(event.chat_id, f"✅ کانال «{db.escape_html(title)}» اضافه شد.")
+                await bot_api_send(
+                    event.chat_id,
+                    f"✅ کانال <b>{db.escape_html(final_title)}</b> (<code>{db.escape_html(ref)}</code>) تأیید و اضافه شد.",
+                )
             await show_admin_force_join(event.chat_id)
             return
         if mode == "broadcast_msg":
+            admin_input_state.pop(user_id, None)
             bc_mode = ast_data.get("bc_mode", "copy")
             total = len(db.get_broadcast_user_ids())
             broadcast_state[user_id] = {
@@ -3358,6 +3387,53 @@ async def text_handler(event: events.NewMessage.Event):
             ),
         )
         return
+
+    if text in ("👤 مدیریت اکانت", "مدیریت اکانت"):
+        await _abort_login_if_active(user_id)
+        await show_account_management(event.chat_id, user_id)
+        return
+
+    if text in ("📋 فایل من", "فایل من"):
+        await _abort_login_if_active(user_id)
+        await show_my_files(event.chat_id, user_id)
+        return
+
+    if is_admin_user(user_id):
+        if text in ("🛠 پنل مدیریت", "پنل مدیریت"):
+            await _abort_login_if_active(user_id)
+            await show_admin_panel(event.chat_id)
+            return
+        if text in ("📊 آمار کلی", "آمار کلی"):
+            await show_admin_stats(event.chat_id)
+            return
+        if text in ("👥 کاربران", "کاربران"):
+            await show_admin_users(event.chat_id, page=0)
+            return
+        if text in ("📋 صف آپلود", "صف آپلود"):
+            await show_admin_queue(event.chat_id)
+            return
+        if text in ("📣 ارسال همگانی", "ارسال همگانی"):
+            await show_admin_broadcast_menu(event.chat_id)
+            return
+        if text in ("🔐 جوین اجباری", "جوین اجباری"):
+            await show_admin_force_join(event.chat_id)
+            return
+        if text in ("👑 ادمین‌ها", "ادمین‌ها"):
+            await show_admin_admins(event.chat_id)
+            return
+        if text in ("⚙️ تنظیمات سیستم", "تنظیمات سیستم"):
+            await show_admin_settings(event.chat_id)
+            return
+        if text in ("🔙 بازگشت", "بازگشت"):
+            admin_input_state.pop(user_id, None)
+            broadcast_state.pop(user_id, None)
+            await bot_api_send(event.chat_id, "🏠", reply_markup=_remove_reply_kb())
+            await bot_api_send(
+                event.chat_id,
+                _main_menu_text(),
+                reply_markup=get_main_keyboard(True),
+            )
+            return
 
     if user_id in login_state:
         st = login_state[user_id]
@@ -3545,11 +3621,11 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         if not is_admin:
             await _ans("دسترسی ندارید.", alert=True)
             return
-        admin_input_state[user_id] = {"mode": "add_channel"}
+        admin_input_state[user_id] = {"mode": "add_channel_title"}
         await _ans()
         await bot_api_send(
             event.chat_id,
-            "➕ یوزرنیم یا لینک کانال را بفرستید (مثلاً <code>@mychannel</code>). ربات باید ادمین کانال باشد.\nبرای لغو «انصراف» بفرستید.",
+            "➕ ابتدا <b>نام نمایشی کانال</b> را بفرستید (نامی که روی دکمه به کاربر نشان داده می‌شود).\nبرای لغو «انصراف» بفرستید.",
         )
         return
 
