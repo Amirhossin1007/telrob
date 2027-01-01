@@ -1165,6 +1165,9 @@ def mark_task_done(
                 parts_state_json = ?,
                 ul_duration = ?,
                 finished_at = ?,
+                zip_password = '',
+                caption = '',
+                file_path = NULL,
                 error_code = NULL,
                 error_stage = NULL,
                 error_text = NULL
@@ -1248,6 +1251,9 @@ def mark_task_failed_final(
                 error_code = ?,
                 error_stage = ?,
                 error_text = ?,
+                zip_password = '',
+                caption = '',
+                file_path = NULL,
                 current_part = 0,
                 finished_at = ?
             WHERE id = ?
@@ -1265,6 +1271,9 @@ def mark_task_cancelled(task_id: int) -> None:
             SET status = 'cancelled',
                 cancel_requested = 1,
                 delete_requested = 1,
+                zip_password = '',
+                caption = '',
+                file_path = NULL,
                 current_part = 0,
                 finished_at = ?
             WHERE id = ?
@@ -1638,6 +1647,42 @@ def recover_interrupted_uploads() -> List[Dict[str, Any]]:
 
 
 # ─── Lightweight overall stats ───────────────────────────────────────────────
+
+def get_user_tasks_page(
+    user_id: int,
+    page: int = 0,
+    page_size: int = 6,
+) -> Tuple[List[Dict[str, Any]], int]:
+    page = max(int(page), 0)
+    page_size = max(int(page_size), 1)
+    offset = page * page_size
+    with _ro() as conn:
+        total = int(
+            conn.execute("SELECT COUNT(*) FROM tasks WHERE user_id = ?", (int(user_id),)).fetchone()[0]
+        )
+        rows = conn.execute(
+            """
+            SELECT id, file_name, stored_name, original_size, file_size,
+                   status, total_parts, uploaded_parts, created_at, finished_at
+            FROM tasks
+            WHERE user_id = ?
+            ORDER BY id DESC
+            LIMIT ? OFFSET ?
+            """,
+            (int(user_id), page_size, offset),
+        ).fetchall()
+    return [dict(r) for r in rows], total
+
+
+def purge_user_sensitive_data(user_id: int) -> None:
+    """Removes cached Rubika profile and user task history/metadata on session deletion."""
+    with _tx() as conn:
+        conn.execute(
+            "UPDATE users SET rubika_name = NULL, rubika_phone = NULL WHERE user_id = ?",
+            (int(user_id),),
+        )
+        conn.execute("DELETE FROM tasks WHERE user_id = ?", (int(user_id),))
+
 
 def get_simple_stats() -> Dict[str, Any]:
     with _ro() as conn:

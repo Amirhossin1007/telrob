@@ -523,7 +523,7 @@ def delete_user_session(user_id: int) -> None:
                 print(f"[Session] Deleted session file: {p.name}", flush=True)
             except Exception as e:
                 print(f"[Session] Failed to delete {p.name}: {e}", flush=True)
-    db.clear_user_rubika_profile(user_id)
+    db.purge_user_sensitive_data(user_id)
 
 
 def _cleanup_incomplete_session(user_id: int) -> None:
@@ -821,7 +821,7 @@ def get_main_keyboard(is_admin: bool = False) -> dict:
     rows = [
         [
             {"text": "👤 مدیریت اکانت", "callback_data": "nav_account"},
-            {"text": "📁 فایل من", "callback_data": "nav_myfiles"},
+            {"text": "📁 فایل‌های من", "callback_data": "nav_myfiles"},
         ]
     ]
     if is_admin:
@@ -1323,14 +1323,36 @@ async def show_account_management(chat_id: int, user_id: int, edit_msg_id: Optio
     saved_note = ""
     if slot:
         st_txt = _status_label_fa(slot["status"], slot.get("queue_pos", 0), slot.get("total_queued", 0))
-        saved_note = f"\n📋 فایل روی سرور: <code>#{slot['id']}</code> ({st_txt})"
+        saved_note = f"\n▫️ فایل روی سرور: <code>#{slot['id']}</code> ({st_txt})"
+
+    markup = get_account_kb_connected()
+    cached = db.get_user_detail(user_id) or {}
+    cached_name = (cached.get("rubika_name") or "").strip()
+    cached_phone = (cached.get("rubika_phone") or "").strip()
+    if cached_name or cached_phone:
+        lines = [
+            "👤 <b>مدیریت اکانت روبیکا</b>",
+            "",
+            "▫️ وضعیت: متصل",
+        ]
+        if cached_name:
+            lines.append(f"▫️ نام: {db.escape_html(cached_name)}")
+        if cached_phone:
+            lines.append(f"▫️ شماره: <code>{db.escape_html(cached_phone)}</code>")
+        if saved_note:
+            lines.append(saved_note.lstrip("\n"))
+        final_text = "\n".join(lines)
+        if edit_msg_id:
+            await bot_api_edit(chat_id, edit_msg_id, final_text, reply_markup=markup)
+        else:
+            await bot_api_send(chat_id, final_text, reply_markup=markup)
+        return
 
     loading_text = (
         "👤 <b>مدیریت اکانت روبیکا</b>\n\n"
-        "⏳ یک اکانت ثبت شده است. در حال دریافت اطلاعات از روبیکا..."
+        "⏳ در حال دریافت اطلاعات اکانت از روبیکا..."
         f"{saved_note}"
     )
-    markup = get_account_kb_connected()
     if edit_msg_id:
         await bot_api_edit(chat_id, edit_msg_id, loading_text, reply_markup=markup)
         msg_id = edit_msg_id
@@ -1385,82 +1407,111 @@ async def show_account_management(chat_id: int, user_id: int, edit_msg_id: Optio
 
 # ─── My file view (user) ─────────────────────────────────────────────────────
 
-def _format_my_file_view(task: Optional[Dict[str, Any]], has_session: Optional[bool] = None):
-    if not task:
-        c = db.get_queue_counts()
-        queue_line = f"\n📬 فایل‌های در صف کل سیستم: {db.fa_num(c['queued'] + c['uploading'])}"
-        sess_line = ""
-        if has_session is False:
-            sess_line = "\n🔐 اکانت روبیکا متصل نیست؛ از «👤 مدیریت اکانت» وارد شوید."
-        return (
-            "📁 <b>فایل من</b>\n\n"
-            f"الان فایلی از شما روی سرور نیست.{queue_line}{sess_line}"
-        ), _make_inline([
-            [
-                {"text": "🔄 به‌روزرسانی", "callback_data": "myfiles_refresh"},
-                {"text": "↩️ بازگشت", "callback_data": "nav_home"},
-            ]
-        ])
+def _short_status_icon(status: str) -> str:
+    if status == "done":
+        return "✅"
+    if status in ("uploading", "queued", "downloading", "waiting_download"):
+        return "⏳"
+    if status == "cancelled":
+        return "🛑"
+    if status == "failed_upload":
+        return "⚠️"
+    return "❌"
 
-    tid = task["id"]
-    nm = task.get("stored_name") or task.get("file_name") or "file"
-    st = task["status"]
-    st_fa = _status_label_fa(st, task.get("queue_pos", 0), task.get("total_queued", 0))
-    total_parts = max(int(task.get("total_parts") or 1), 1)
-    active_p = int(task.get("current_part") or 0) if st == "uploading" else 0
-    p_state = db.parse_parts_state(task.get("parts_state_json"), total_parts, int(task.get("uploaded_parts") or 0))
-    done_cnt, failed_cnt, pending_cnt = db.count_parts_state(p_state, total_parts)
 
-    lines = [
-        "📋 <b>فایل من</b>",
-        "",
-        f"▫️ کد: <code>#{tid}</code>",
-        f"▫️ فایل: <code>{db.escape_html(nm)}</code>",
-        f"▫️ حجم: {db.format_size(task.get('file_size', 0))}",
-        f"▫️ وضعیت: {st_fa}",
-    ]
-    if st == "queued" and db.are_uploads_paused():
-        lines.append("▫️ صف آپلود موقتاً متوقف است.")
-    if total_parts > 1:
+def _format_my_file_view(
+    task: Optional[Dict[str, Any]],
+    has_session: Optional[bool] = None,
+    history: Optional[List[Dict[str, Any]]] = None,
+    page: int = 0,
+    total_tasks: int = 0,
+    page_size: int = 6,
+):
+    rows = []
+    lines = ["📁 <b>فایل‌های من</b>", ""]
+    if task:
+        tid = task["id"]
+        nm = task.get("stored_name") or task.get("file_name") or "file"
+        st = task["status"]
+        st_fa = _status_label_fa(st, task.get("queue_pos", 0), task.get("total_queued", 0))
+        total_parts = max(int(task.get("total_parts") or 1), 1)
+        active_p = int(task.get("current_part") or 0) if st == "uploading" else 0
+        p_state = db.parse_parts_state(task.get("parts_state_json"), total_parts, int(task.get("uploaded_parts") or 0))
+        done_cnt, failed_cnt, pending_cnt = db.count_parts_state(p_state, total_parts)
+
         lines.extend([
-            "",
-            f"▫️ پارت‌ها: {db.format_parts_strip(p_state, total_parts, active_part=active_p)}",
-            f"موفق: {db.fa_num(done_cnt)} | ناموفق: {db.fa_num(failed_cnt)} | مانده: {db.fa_num(pending_cnt)}",
+            "<b>فایل فعال:</b>",
+            f"▫️ کد: <code>#{tid}</code>",
+            f"▫️ فایل: <code>{db.escape_html(nm)}</code>",
+            f"▫️ حجم: {db.format_size(task.get('file_size', 0))}",
+            f"▫️ وضعیت: {st_fa}",
         ])
+        if st == "queued" and db.are_uploads_paused():
+            lines.append("▫️ صف آپلود موقتاً متوقف است.")
+        if total_parts > 1:
+            lines.extend([
+                f"▫️ پارت‌ها: {db.format_parts_strip(p_state, total_parts, active_part=active_p)}",
+                f"موفق: {db.fa_num(done_cnt)} | ناموفق: {db.fa_num(failed_cnt)} | مانده: {db.fa_num(pending_cnt)}",
+            ])
 
-    if task.get("cancel_requested") and st in ("downloading", "uploading"):
-        lines.append("▫️ در حال توقف...")
-        rows = [[
-            {"text": "🔄 به‌روزرسانی", "callback_data": "myfiles_refresh"},
-            {"text": "↩️ بازگشت", "callback_data": "nav_home"},
-        ]]
-    elif st == "failed_upload":
-        next_part = db.first_unfinished_part(p_state, total_parts) or 1
-        retry_label = f"🔁 تلاش مجدد پارت {db.fa_num(next_part)}" if total_parts > 1 else "🔁 تلاش مجدد"
-        rows = [
-            [
+        if task.get("cancel_requested") and st in ("downloading", "uploading"):
+            lines.append("▫️ در حال توقف...")
+        elif st == "failed_upload":
+            next_part = db.first_unfinished_part(p_state, total_parts) or 1
+            retry_label = f"🔁 تلاش مجدد پارت {db.fa_num(next_part)}" if total_parts > 1 else "🔁 تلاش مجدد"
+            rows.append([
                 {"text": retry_label, "callback_data": f"retry_task:{tid}", "style": "success"},
                 {"text": "🗑 حذف فایل", "callback_data": f"delete_task:{tid}", "style": "danger"},
-            ],
-            [
-                {"text": "🔄 به‌روزرسانی", "callback_data": "myfiles_refresh"},
-                {"text": "↩️ بازگشت", "callback_data": "nav_home"},
-            ],
-        ]
+            ])
+        else:
+            rows.append([{"text": "🛑 لغو و حذف فایل", "callback_data": f"cancel_task:{tid}", "style": "danger"}])
     else:
-        rows = [
-            [{"text": "🛑 لغو و حذف فایل", "callback_data": f"cancel_task:{tid}", "style": "danger"}],
-            [
-                {"text": "🔄 به‌روزرسانی", "callback_data": "myfiles_refresh"},
-                {"text": "↩️ بازگشت", "callback_data": "nav_home"},
-            ],
-        ]
+        c = db.get_queue_counts()
+        lines.append("الان فایل فعالی روی سرور ندارید.")
+        lines.append(f"▫️ در صف کل سیستم: {db.fa_num(c['queued'] + c['uploading'])}")
+        if has_session is False:
+            lines.append("▫️ اکانت روبیکا متصل نیست؛ از «👤 مدیریت اکانت» وارد شوید.")
+
+    if history:
+        total_pages = max((total_tasks + page_size - 1) // page_size, 1)
+        lines.extend(["", f"<b>تاریخچه ({db.fa_num(total_tasks)} مورد — صفحه {db.fa_num(page + 1)} از {db.fa_num(total_pages)}):</b>"])
+        for h in history:
+            icon = _short_status_icon(h["status"])
+            h_name = (h.get("file_name") or "file")[:28]
+            h_sz = db.format_size(h.get("file_size") or 0)
+            lines.append(f"{icon} <code>#{h['id']}</code> | {db.escape_html(h_name)} ({h_sz})")
+        if total_pages > 1:
+            nav = []
+            if page > 0:
+                nav.append({"text": "◀️ قبلی", "callback_data": f"myfiles_page:{page - 1}"})
+            if page + 1 < total_pages:
+                nav.append({"text": "بعدی ▶️", "callback_data": f"myfiles_page:{page + 1}"})
+            if nav:
+                rows.append(nav)
+
+    rows.append([
+        {"text": "🔄 به‌روزرسانی", "callback_data": f"myfiles_page:{page}"},
+        {"text": "↩️ بازگشت", "callback_data": "nav_home"},
+    ])
     return "\n".join(lines), _make_inline(rows)
 
 
-async def show_my_files(chat_id: int, user_id: int, edit_msg_id: Optional[int] = None) -> None:
+async def show_my_files(chat_id: int, user_id: int, edit_msg_id: Optional[int] = None, page: int = 0) -> None:
+    page_size = 6
     task = db.get_user_slot_task(user_id)
-    text, markup = _format_my_file_view(task, has_session=user_has_session(user_id))
+    history, total_tasks = db.get_user_tasks_page(user_id, page=page, page_size=page_size)
+    total_pages = max((total_tasks + page_size - 1) // page_size, 1)
+    safe_page = min(max(page, 0), total_pages - 1)
+    if safe_page != page:
+        history, total_tasks = db.get_user_tasks_page(user_id, page=safe_page, page_size=page_size)
+    text, markup = _format_my_file_view(
+        task,
+        has_session=user_has_session(user_id),
+        history=history,
+        page=safe_page,
+        total_tasks=total_tasks,
+        page_size=page_size,
+    )
     if edit_msg_id:
         await bot_api_edit(chat_id, edit_msg_id, text, reply_markup=markup)
     else:
@@ -4153,10 +4204,16 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         )
         return
 
-    # ─── User refresh ───
-    if data == "myfiles_refresh":
+    # ─── User refresh & pagination ───
+    if data == "myfiles_refresh" or data.startswith("myfiles_page:"):
+        page = 0
+        if data.startswith("myfiles_page:"):
+            try:
+                page = int(data.split(":", 1)[1])
+            except Exception:
+                page = 0
         await _ans("به‌روز شد")
-        await show_my_files(event.chat_id, user_id, edit_msg_id=message.id)
+        await show_my_files(event.chat_id, user_id, edit_msg_id=message.id, page=page)
         return
 
     # ─── Admin global settings ───
