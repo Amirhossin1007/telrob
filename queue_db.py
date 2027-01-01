@@ -758,7 +758,21 @@ def get_users_page(page: int = 0, page_size: int = 8) -> Tuple[List[Dict[str, An
     return [dict(r) for r in rows], total
 
 
+def format_relative_fa(timestamp: Optional[float]) -> str:
+    if not timestamp:
+        return "نامشخص"
+    diff = max(int(time.time() - float(timestamp)), 0)
+    if diff < 60:
+        return "لحظاتی پیش"
+    if diff < 3600:
+        return f"{fa_num(diff // 60)} دقیقه پیش"
+    if diff < 86400:
+        return f"{fa_num(diff // 3600)} ساعت پیش"
+    return f"{fa_num(diff // 86400)} روز پیش"
+
+
 def get_user_detail(user_id: int) -> Optional[Dict[str, Any]]:
+    cutoff_24h = time.time() - 86400
     with _ro() as conn:
         row = conn.execute(
             """
@@ -769,10 +783,12 @@ def get_user_detail(user_id: int) -> Optional[Dict[str, Any]]:
                 u.rubika_name,
                 u.rubika_phone,
                 u.is_banned,
+                COUNT(t.id) AS total_tasks,
                 SUM(CASE WHEN t.status = 'done' THEN 1 ELSE 0 END) AS done_cnt,
                 SUM(CASE WHEN t.status IN ('failed_upload', 'failed_final', 'failed') THEN 1 ELSE 0 END) AS failed_cnt,
                 SUM(CASE WHEN t.status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled_cnt,
-                COALESCE(SUM(CASE WHEN t.status = 'done' THEN t.file_size ELSE 0 END), 0) AS bytes_ul
+                COALESCE(SUM(CASE WHEN t.status = 'done' THEN t.file_size ELSE 0 END), 0) AS bytes_ul,
+                COALESCE(SUM(CASE WHEN t.status = 'done' THEN t.ul_duration ELSE 0 END), 0) AS sec_ul
             FROM users u
             LEFT JOIN tasks t ON t.user_id = u.user_id
             WHERE u.user_id = ?
@@ -780,10 +796,24 @@ def get_user_detail(user_id: int) -> Optional[Dict[str, Any]]:
             """,
             (int(user_id),),
         ).fetchone()
-    if row is None:
-        return None
+        if row is None:
+            return None
+        used_row = conn.execute(
+            """
+            SELECT COALESCE(SUM(CASE WHEN original_size > 0 THEN original_size ELSE file_size END), 0) AS used
+            FROM tasks
+            WHERE user_id = ?
+              AND created_at >= ?
+              AND cancel_requested = 0
+              AND status IN ('waiting_download', 'downloading', 'queued', 'uploading', 'done')
+            """,
+            (int(user_id), cutoff_24h),
+        ).fetchone()
     d = dict(row)
     d["active_task"] = get_user_slot_task(user_id)
+    d["used_24h_bytes"] = int(used_row["used"]) if used_row else 0
+    sec_ul = float(d.get("sec_ul") or 0.0)
+    d["avg_ul_speed"] = (float(d.get("bytes_ul") or 0) / sec_ul) if sec_ul > 0 else 0.0
     return d
 
 
@@ -1769,9 +1799,13 @@ def purge_user_sensitive_data(user_id: int) -> None:
 
 
 def get_simple_stats() -> Dict[str, Any]:
+    cutoff_24h = time.time() - 86400
     with _ro() as conn:
         total_users = int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0])
         banned_users = int(conn.execute("SELECT COUNT(*) FROM users WHERE is_banned = 1").fetchone()[0])
+        active_24h = int(
+            conn.execute("SELECT COUNT(*) FROM users WHERE last_seen >= ?", (cutoff_24h,)).fetchone()[0]
+        )
 
         status_rows = conn.execute(
             "SELECT status, COUNT(*) AS cnt FROM tasks GROUP BY status"
@@ -1813,22 +1847,40 @@ def get_simple_stats() -> Dict[str, Any]:
             """
             SELECT
                 COALESCE(SUM(file_size), 0) AS total_bytes,
-                COALESCE(SUM(ul_duration), 0) AS total_seconds
+                COALESCE(SUM(ul_duration), 0) AS total_seconds,
+                COALESCE(SUM(total_parts), 0) AS total_parts
             FROM tasks
             WHERE status = 'done'
             """
         ).fetchone()
+        agg_24h = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS done_24h,
+                COALESCE(SUM(file_size), 0) AS bytes_24h
+            FROM tasks
+            WHERE status = 'done' AND finished_at >= ?
+            """,
+            (cutoff_24h,),
+        ).fetchone()
         total_ul_bytes = int(ul_agg["total_bytes"]) if ul_agg else 0
         total_ul_sec = float(ul_agg["total_seconds"]) if ul_agg else 0.0
+        total_parts_ul = int(ul_agg["total_parts"]) if ul_agg else 0
         avg_ul_speed = (total_ul_bytes / total_ul_sec) if total_ul_sec > 0 else 0.0
+        done_24h = int(agg_24h["done_24h"]) if agg_24h else 0
+        bytes_24h = int(agg_24h["bytes_24h"]) if agg_24h else 0
 
     return {
         "total_users": total_users,
         "banned_users": banned_users,
+        "active_24h": active_24h,
         "done": done_cnt,
         "failed": failed_cnt,
         "cancelled": cancelled_cnt,
+        "done_24h": done_24h,
+        "bytes_24h": bytes_24h,
         "total_ul_bytes": total_ul_bytes,
+        "total_parts_ul": total_parts_ul,
         "avg_ul_speed": avg_ul_speed,
         "counts": counts,
     }

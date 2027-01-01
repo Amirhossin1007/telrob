@@ -939,34 +939,7 @@ def get_task_cancel_kb(task_id: int, label: str = "🛑 لغو") -> dict:
     return _make_inline([[{"text": label, "callback_data": f"cancel_task:{task_id}", "style": "danger"}]])
 
 
-def get_admin_settings_kb(s: Dict[str, Any]) -> dict:
-    zip_label = "🗜 ZIP پیش‌فرض: روشن" if s["zip_enabled"] else "🗜 ZIP پیش‌فرض: خاموش"
-    zip_btn: Dict[str, Any] = {"text": zip_label, "callback_data": "adm_toggle_zip"}
-    if s["zip_enabled"]:
-        zip_btn["style"] = "success"
-
-    split_label = (
-        "🧩 پارت‌بندی پیش‌فرض (زیر 99MB): روشن"
-        if s["split_enabled"]
-        else "🧩 پارت‌بندی پیش‌فرض (زیر 99MB): خاموش"
-    )
-    split_btn: Dict[str, Any] = {"text": split_label, "callback_data": "adm_toggle_split"}
-    if s["split_enabled"]:
-        split_btn["style"] = "success"
-
-    force_split_on = bool(s.get("force_split_enabled", True))
-    force_split_label = (
-        "🔒 قفل پارت‌بندی اجباری (بالای 99MB): روشن"
-        if force_split_on
-        else "🔓 قفل پارت‌بندی اجباری (بالای 99MB): خاموش"
-    )
-    force_split_btn: Dict[str, Any] = {"text": force_split_label, "callback_data": "adm_toggle_force_split"}
-    if force_split_on:
-        force_split_btn["style"] = "success"
-
-    pause_label = "▶️ از سرگیری صف آپلود" if s["uploads_paused"] else "⏸ توقف موقت صف آپلود"
-    pause_style = "success" if s["uploads_paused"] else "danger"
-
+def get_admin_settings_kb(s: Dict[str, Any], section: str = "main") -> dict:
     def _size_btn(mb: int) -> dict:
         selected = s["split_part_mb"] == mb
         b: Dict[str, Any] = {
@@ -1020,15 +993,61 @@ def get_admin_settings_kb(s: Dict[str, Any]) -> dict:
             b["style"] = "primary"
         return b
 
+    if section == "files":
+        zip_label = "🗜 فشرده‌سازی پیش‌فرض: روشن" if s["zip_enabled"] else "🗜 فشرده‌سازی پیش‌فرض: خاموش"
+        zip_btn: Dict[str, Any] = {"text": zip_label, "callback_data": "adm_toggle_zip"}
+        if s["zip_enabled"]:
+            zip_btn["style"] = "success"
+
+        split_label = (
+            "🧩 پارت‌بندی پیش‌فرض (زیر 99MB): روشن"
+            if s["split_enabled"]
+            else "🧩 پارت‌بندی پیش‌فرض (زیر 99MB): خاموش"
+        )
+        split_btn: Dict[str, Any] = {"text": split_label, "callback_data": "adm_toggle_split"}
+        if s["split_enabled"]:
+            split_btn["style"] = "success"
+
+        force_split_on = bool(s.get("force_split_enabled", True))
+        force_split_label = (
+            "🔒 قفل پارت‌بندی اجباری: روشن"
+            if force_split_on
+            else "🔓 قفل پارت‌بندی اجباری: خاموش"
+        )
+        force_split_btn: Dict[str, Any] = {"text": force_split_label, "callback_data": "adm_toggle_force_split"}
+        if force_split_on:
+            force_split_btn["style"] = "success"
+
+        return _make_inline([
+            [zip_btn],
+            [split_btn],
+            [force_split_btn],
+            [_size_btn(20), _size_btn(45), _size_btn(95)],
+            [{"text": "↩️ بازگشت به تنظیمات", "callback_data": "adm_set_sec:main"}],
+        ])
+
+    if section == "perf":
+        return _make_inline([
+            [_speed_btn(0), _speed_btn(10), _speed_btn(15), _speed_btn(25)],
+            [_timeout_btn(45), _timeout_btn(60), _timeout_btn(90), _timeout_btn(120)],
+            [{"text": "↩️ بازگشت به تنظیمات", "callback_data": "adm_set_sec:main"}],
+        ])
+
+    if section == "limits":
+        return _make_inline([
+            [_max_file_btn(0), _max_file_btn(100), _max_file_btn(500), _max_file_btn(1000)],
+            [_quota_btn(0), _quota_btn(500), _quota_btn(1000), _quota_btn(3000)],
+            [{"text": "↩️ بازگشت به تنظیمات", "callback_data": "adm_set_sec:main"}],
+        ])
+
+    pause_label = "▶️ از سرگیری صف آپلود" if s["uploads_paused"] else "⏸ توقف موقت صف آپلود"
+    pause_style = "success" if s["uploads_paused"] else "danger"
     return _make_inline([
-        [zip_btn],
-        [split_btn],
-        [force_split_btn],
-        [_size_btn(20), _size_btn(45), _size_btn(95)],
-        [_speed_btn(0), _speed_btn(10), _speed_btn(15), _speed_btn(25)],
-        [_timeout_btn(45), _timeout_btn(60), _timeout_btn(90), _timeout_btn(120)],
-        [_max_file_btn(0), _max_file_btn(100), _max_file_btn(500), _max_file_btn(1000)],
-        [_quota_btn(0), _quota_btn(500), _quota_btn(1000), _quota_btn(3000)],
+        [{"text": "🧩 پارت‌بندی و فشرده‌سازی", "callback_data": "adm_set_sec:files"}],
+        [
+            {"text": "⚡ سرعت و مهلت", "callback_data": "adm_set_sec:perf"},
+            {"text": "🛡 محدودیت و سهمیه", "callback_data": "adm_set_sec:limits"},
+        ],
         [{"text": pause_label, "callback_data": "adm_toggle_pause", "style": pause_style}],
     ])
 
@@ -1145,13 +1164,40 @@ def get_media_info(message: Message) -> Optional[Dict[str, Any]]:
 
 # ─── Admin settings view ─────────────────────────────────────────────────────
 
-async def show_admin_settings(chat_id: int, edit_msg_id: Optional[int] = None) -> None:
+async def show_admin_settings(chat_id: int, edit_msg_id: Optional[int] = None, section: str = "main") -> None:
     s = db.get_global_settings()
-    text = (
-        "⚙️ <b>تنظیمات سیستم</b>\n\n"
-        "ترتیب ردیف‌ها: سایز پارت · سقف سرعت دانلود · مهلت آپلود · سقف حجم فایل · سهمیه‌ی روزانه"
-    )
-    markup = get_admin_settings_kb(s)
+    if section == "files":
+        text = (
+            "🧩 <b>پارت‌بندی و فشرده‌سازی</b>\n\n"
+            "تنظیم پیش‌فرض ZIP، پارت‌بندی و اندازه‌ی پارت (ردیف آخر):"
+        )
+    elif section == "perf":
+        text = (
+            "⚡ <b>سرعت و مهلت</b>\n\n"
+            "▫️ ردیف اول: سقف سرعت دانلود سراسری\n"
+            "▫️ ردیف دوم: مهلت آپلود هر پارت"
+        )
+    elif section == "limits":
+        text = (
+            "🛡 <b>محدودیت و سهمیه</b>\n\n"
+            "▫️ ردیف اول: سقف حجم هر فایل\n"
+            "▫️ ردیف دوم: سهمیه‌ی روزانه‌ی کاربر"
+        )
+    else:
+        dl_limit = int(s.get("dl_speed_limit_mbs") or 0)
+        dl_txt = "نامحدود" if dl_limit == 0 else f"{dl_limit}MB/s"
+        max_f = int(s.get("max_file_mb") or 0)
+        max_f_txt = "نامحدود" if max_f == 0 else f"{max_f}MB"
+        quota = int(s.get("daily_quota_mb") or 0)
+        quota_txt = "نامحدود" if quota == 0 else f"{quota}MB"
+        text = (
+            "⚙️ <b>تنظیمات سیستم</b>\n\n"
+            f"▫️ سایز پارت: {s['split_part_mb']}MB | قفل اجباری: {'روشن' if s.get('force_split_enabled', True) else 'خاموش'}\n"
+            f"▫️ سقف دانلود: {dl_txt} | مهلت آپلود: {int(s.get('upload_timeout_sec') or 60)}s\n"
+            f"▫️ سقف فایل: {max_f_txt} | سهمیه روزانه: {quota_txt}\n\n"
+            "بخش مورد نظر را انتخاب کنید:"
+        )
+    markup = get_admin_settings_kb(s, section=section)
     if edit_msg_id:
         await bot_api_edit(chat_id, edit_msg_id, text, reply_markup=markup)
     else:
@@ -1602,11 +1648,20 @@ async def show_admin_user_detail(
     lines.extend([
         f"▫️ نشست روبیکا: {sess_line}",
         f"▫️ وضعیت دسترسی: {ban_line}",
+        f"▫️ اولین ورود: {db.format_relative_fa(u.get('first_seen'))}",
+        f"▫️ آخرین فعالیت: {db.format_relative_fa(u.get('last_seen'))}",
         "",
-        f"▫️ موفق: <i>{db.fa_num(u['done_cnt'])}</i> | ناموفق: <i>{db.fa_num(u['failed_cnt'])}</i> | لغو: <i>{db.fa_num(u['cancelled_cnt'])}</i>",
+        f"▫️ کل فایل‌ها: <i>{db.fa_num(u.get('total_tasks') or 0)}</i> "
+        f"(موفق: <i>{db.fa_num(u['done_cnt'])}</i> | ناموفق: <i>{db.fa_num(u['failed_cnt'])}</i> | لغو: <i>{db.fa_num(u['cancelled_cnt'])}</i>)",
     ])
     if int(u.get("bytes_ul") or 0) > 0:
-        lines.append(f"▫️ حجم کل آپلود: {db.format_size(u['bytes_ul'])}")
+        spd_note = f" | میانگین سرعت: {db.format_speed(u['avg_ul_speed'])}" if float(u.get("avg_ul_speed") or 0) > 0 else ""
+        lines.append(f"▫️ حجم کل آپلود: {db.format_size(u['bytes_ul'])}{spd_note}")
+    used_24h = int(u.get("used_24h_bytes") or 0)
+    quota_mb = int(db.get_global_settings().get("daily_quota_mb") or 0)
+    if used_24h > 0 or quota_mb > 0:
+        q_note = f" از {quota_mb}MB" if quota_mb > 0 else ""
+        lines.append(f"▫️ مصرف ۲۴ ساعت اخیر: {db.format_size(used_24h)}{q_note}")
 
     rows = []
     active_task = u.get("active_task")
@@ -1782,17 +1837,28 @@ async def show_admin_stats(chat_id: int) -> None:
     else:
         rate = "ندارد"
     avg_spd = db.format_speed(s["avg_ul_speed"]) if s["avg_ul_speed"] > 0 else "ندارد"
+    connected_uids = set()
+    if SESSIONS_DIR.exists():
+        for p in SESSIONS_DIR.iterdir():
+            if p.is_file() and p.stem.isdigit() and p.stat().st_size > 100:
+                connected_uids.add(p.stem)
+    disk_line = _get_disk_free_line().replace("💾 ", "")
+    pause_state = "متوقف موقت" if c["paused"] else "فعال"
     text = (
         "📊 <b>آمار کلی ربات</b>\n\n"
-        f"▫️ کاربران: <i>{db.fa_num(s['total_users'])}</i> (مسدود: <i>{db.fa_num(s['banned_users'])}</i>)\n"
+        "<b>کاربران</b>\n"
+        f"▫️ کل: <i>{db.fa_num(s['total_users'])}</i> | فعال ۲۴ ساعت: <i>{db.fa_num(s.get('active_24h', 0))}</i>\n"
+        f"▫️ متصل به روبیکا: <i>{db.fa_num(len(connected_uids))}</i> | مسدود: <i>{db.fa_num(s['banned_users'])}</i>\n\n"
+        "<b>انتقال‌ها</b>\n"
         f"▫️ موفق: <i>{db.fa_num(s['done'])}</i> | ناموفق: <i>{db.fa_num(s['failed'])}</i> | لغو: <i>{db.fa_num(s['cancelled'])}</i>\n"
-        f"▫️ نرخ موفقیت: {rate}\n"
+        f"▫️ نرخ موفقیت: {rate} | کل پارت‌ها: <i>{db.fa_num(s.get('total_parts_ul', 0))}</i>\n"
+        f"▫️ ۲۴ ساعت اخیر: <i>{db.fa_num(s.get('done_24h', 0))}</i> فایل ({db.format_size(s.get('bytes_24h', 0))})\n"
         f"▫️ حجم کل آپلود: {db.format_size(s['total_ul_bytes'])}\n"
-        f"▫️ میانگین سرعت: {avg_spd}\n"
-        f"▫️ {_get_disk_free_line().replace('💾 ', '')}\n\n"
-        "<b>وضعیت صف</b>\n"
-        f"▫️ در حال آپلود: <i>{db.fa_num(c['uploading'])}</i> | در صف: <i>{db.fa_num(c['queued'])}</i>\n"
-        f"▫️ در حال دانلود: <i>{db.fa_num(c['downloading'])}</i> | منتظر تلاش مجدد: <i>{db.fa_num(c['failed_upload'])}</i>"
+        f"▫️ میانگین سرعت: {avg_spd}\n\n"
+        "<b>صف و سرور</b>\n"
+        f"▫️ وضعیت صف: {pause_state}\n"
+        f"▫️ آپلود: <i>{db.fa_num(c['uploading'])}</i> | صف: <i>{db.fa_num(c['queued'])}</i> | دانلود: <i>{db.fa_num(c['downloading'])}</i> | منتظر تلاش: <i>{db.fa_num(c['failed_upload'])}</i>\n"
+        f"▫️ {disk_line}"
     )
     await bot_api_send(chat_id, text, reply_markup=get_admin_panel_keyboard())
 
@@ -3759,7 +3825,7 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
             return
         db.set_global_setting("global_max_file_mb", str(mb))
         await _ans("ذخیره شد")
-        await show_admin_settings(event.chat_id, edit_msg_id=message.id)
+        await show_admin_settings(event.chat_id, edit_msg_id=message.id, section="limits")
         return
 
     if data.startswith("adm_set_quota:"):
@@ -3776,7 +3842,18 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
             return
         db.set_global_setting("global_daily_quota_mb", str(mb))
         await _ans("ذخیره شد")
-        await show_admin_settings(event.chat_id, edit_msg_id=message.id)
+        await show_admin_settings(event.chat_id, edit_msg_id=message.id, section="limits")
+        return
+
+    if data.startswith("adm_set_sec:"):
+        if not is_admin:
+            await _ans("دسترسی ندارید.", alert=True)
+            return
+        sec = data.split(":", 1)[1]
+        if sec not in ("main", "files", "perf", "limits"):
+            sec = "main"
+        await _ans()
+        await show_admin_settings(event.chat_id, edit_msg_id=message.id, section=sec)
         return
 
     if data == "adm_fj_toggle":
@@ -4307,7 +4384,7 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         s = db.get_global_settings()
         db.set_global_setting("global_zip_enabled", "0" if s["zip_enabled"] else "1")
         await _ans("ذخیره شد")
-        await show_admin_settings(event.chat_id, edit_msg_id=message.id)
+        await show_admin_settings(event.chat_id, edit_msg_id=message.id, section="files")
         return
 
     if data == "adm_toggle_split":
@@ -4317,7 +4394,7 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         s = db.get_global_settings()
         db.set_global_setting("global_split_enabled", "0" if s["split_enabled"] else "1")
         await _ans("ذخیره شد")
-        await show_admin_settings(event.chat_id, edit_msg_id=message.id)
+        await show_admin_settings(event.chat_id, edit_msg_id=message.id, section="files")
         return
 
     if data == "adm_toggle_force_split":
@@ -4328,7 +4405,7 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         new_val = "0" if s.get("force_split_enabled", True) else "1"
         db.set_global_setting("global_force_split_enabled", new_val)
         await _ans("قفل پارت‌بندی اجباری روشن شد" if new_val == "1" else "قفل پارت‌بندی اجباری خاموش شد")
-        await show_admin_settings(event.chat_id, edit_msg_id=message.id)
+        await show_admin_settings(event.chat_id, edit_msg_id=message.id, section="files")
         return
 
     if data.startswith("adm_set_mb:"):
@@ -4345,7 +4422,7 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
             return
         db.set_global_setting("global_split_part_mb", str(mb))
         await _ans("ذخیره شد")
-        await show_admin_settings(event.chat_id, edit_msg_id=message.id)
+        await show_admin_settings(event.chat_id, edit_msg_id=message.id, section="files")
         return
 
     if data.startswith("adm_set_dl:"):
@@ -4363,7 +4440,7 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         db.set_global_setting("global_dl_speed_limit_mbs", str(mbs))
         _dl_flood_guard._limit_checked_at = 0.0
         await _ans("نامحدود شد" if mbs == 0 else f"سقف سرعت روی {mbs}MB/s تنظیم شد")
-        await show_admin_settings(event.chat_id, edit_msg_id=message.id)
+        await show_admin_settings(event.chat_id, edit_msg_id=message.id, section="perf")
         return
 
     if data.startswith("adm_set_ul_to:"):
@@ -4380,7 +4457,7 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
             return
         db.set_global_setting("global_upload_timeout_sec", str(sec))
         await _ans(f"مهلت آپلود روی {sec}s تنظیم شد")
-        await show_admin_settings(event.chat_id, edit_msg_id=message.id)
+        await show_admin_settings(event.chat_id, edit_msg_id=message.id, section="perf")
         return
 
     if data == "adm_toggle_pause":
