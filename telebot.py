@@ -810,23 +810,36 @@ async def send_force_join_prompt(chat_id: int, missing: List[Dict[str, Any]], ed
         await bot_api_send(chat_id, text, reply_markup=markup)
 
 
-def _main_menu_text() -> str:
+def _main_menu_text(has_session: bool = False) -> str:
+    if not has_session:
+        return (
+            "درود 👋\n\n"
+            "برای انتقال فایل‌ها به سیو مسیج روبیکا، اول اکانت روبیکایت را ثبت کن.\n"
+            "روی «➕ ثبت اکانت روبیکا» بزن و وارد شو.\n\n"
+            "بعد از اتصال، هر فایلی بفرستی مستقیم به سیو مسیج روبیکات ارسال می‌شه."
+        )
     return (
         "درود 👋\n\n"
-        "فایل‌های خود را مستقیم به سیو مسیج روبیکا منتقل کنید.\n"
-        "▫️ از «👤 مدیریت اکانت» وارد اکانت روبیکا شوید.\n"
-        "▫️ فایل را بفرستید تا دانلود و ارسال شود.\n\n"
-        "فایل‌های بالای 99MB خودکار پارت‌بندی می‌شوند."
+        "همه‌چی آماده است 🚀\n"
+        "هر فایل، عکس، ویدیو یا صدایی رو همینجا بفرست یا فوروارد کن تا برات مستقیم به سیو مسیج روبیکا ارسال کنم.\n\n"
+        "فایل‌های بالای 99MB هم خودکار پارت‌بندی می‌شن."
     )
 
 
-def get_main_keyboard(is_admin: bool = False) -> dict:
-    rows = [
-        [
-            {"text": "👤 مدیریت اکانت", "callback_data": "nav_account"},
-            {"text": "📁 فایل‌های من", "callback_data": "nav_myfiles"},
+def get_main_keyboard(is_admin: bool = False, has_session: bool = False) -> dict:
+    if has_session:
+        rows = [
+            [
+                {"text": "👤 اکانت من", "callback_data": "nav_account"},
+                {"text": "📁 فایل‌های من", "callback_data": "nav_myfiles"},
+            ]
         ]
-    ]
+    else:
+        rows = [
+            [
+                {"text": "➕ ثبت اکانت روبیکا", "callback_data": "nav_account", "style": "success"},
+            ]
+        ]
     if is_admin:
         rows.append([{"text": "🛠 پنل مدیریت", "callback_data": "nav_admin", "style": "primary"}])
     return _make_inline(rows)
@@ -2844,8 +2857,8 @@ async def state_cleanup_task() -> None:
                 if chat_id:
                     await bot_api_send(
                         chat_id,
-                        "⏱ زمان ورود به اکانت روبیکا به پایان رسید. هر وقت خواستید از «👤 مدیریت اکانت» دوباره شروع کنید.",
-                        reply_markup=get_main_keyboard(is_admin_user(uid)),
+                        "⏱ زمان ورود به اکانت روبیکا به پایان رسید. هر وقت خواستید از «➕ ثبت اکانت روبیکا» دوباره شروع کنید.",
+                        reply_markup=get_main_keyboard(is_admin_user(uid), has_session=user_has_session(uid)),
                     )
                 print(f"[TTL] Cleaned expired login state for user {uid}.", flush=True)
         except Exception as e:
@@ -2876,7 +2889,8 @@ async def _cancel_active_step(chat_id: int, user_id: int) -> bool:
                 ),
             )
         else:
-            await bot_api_send(chat_id, _main_menu_text(), reply_markup=get_main_keyboard(is_admin_user(user_id)))
+            has_sess = user_has_session(user_id)
+            await bot_api_send(chat_id, _main_menu_text(has_sess), reply_markup=get_main_keyboard(is_admin_user(user_id), has_session=has_sess))
         return True
     if user_id in admin_input_state:
         ast_data = admin_input_state.pop(user_id)
@@ -2994,7 +3008,7 @@ async def _proceed_send_otp(chat_id: int, user_id: int, phone: str) -> None:
                 "❌ ارسال کد تأیید انجام نشد. کمی بعد دوباره امتحان کنید.",
                 reply_markup=_empty_inline(),
             )
-        await bot_api_send(chat_id, "↩️ به منوی اصلی برگشتید.", reply_markup=get_main_keyboard(is_admin_user(user_id)))
+        await bot_api_send(chat_id, "↩️ به منوی اصلی برگشتید.", reply_markup=get_main_keyboard(is_admin_user(user_id), has_session=user_has_session(user_id)))
 
 
 async def handle_login_passkey_input(event) -> None:
@@ -3025,12 +3039,12 @@ async def handle_login_passkey_input(event) -> None:
                 if status_msg_id:
                     await bot_api_edit(
                         event.chat_id, status_msg_id,
-                        "❌ سه بار رمز اشتباه وارد شد. دوباره از «مدیریت اکانت» شروع کنید.",
+                        "❌ سه بار رمز اشتباه وارد شد. دوباره از «➕ ثبت اکانت روبیکا» شروع کنید.",
                         reply_markup=_empty_inline(),
                     )
                 await bot_api_send(
                     event.chat_id, "↩️ به منوی اصلی برگشتید.",
-                    reply_markup=get_main_keyboard(is_admin_user(user_id)),
+                    reply_markup=get_main_keyboard(is_admin_user(user_id), has_session=user_has_session(user_id)),
                 )
                 return
             remaining = 3 - attempts
@@ -3069,7 +3083,7 @@ async def handle_login_passkey_input(event) -> None:
                 "❌ بررسی رمز انجام نشد. دوباره از «مدیریت اکانت» شروع کنید.",
                 reply_markup=_empty_inline(),
             )
-        await bot_api_send(event.chat_id, "↩️ به منوی اصلی برگشتید.", reply_markup=get_main_keyboard(is_admin_user(user_id)))
+        await bot_api_send(event.chat_id, "↩️ به منوی اصلی برگشتید.", reply_markup=get_main_keyboard(is_admin_user(user_id), has_session=user_has_session(user_id)))
 
 
 async def handle_login_otp_input(event) -> None:
@@ -3098,8 +3112,8 @@ async def handle_login_otp_input(event) -> None:
         login_state.pop(user_id, None)
         await bot_api_send(
             event.chat_id,
-            "⏱ زمان ورود تمام شده است. دوباره از «مدیریت اکانت» شروع کنید.",
-            reply_markup=get_main_keyboard(is_admin_user(user_id)),
+            "⏱ زمان ورود تمام شده است. دوباره از «➕ ثبت اکانت روبیکا» شروع کنید.",
+            reply_markup=get_main_keyboard(is_admin_user(user_id), has_session=user_has_session(user_id)),
         )
         return
 
@@ -3155,8 +3169,8 @@ async def handle_login_otp_input(event) -> None:
                 reply_markup=_empty_inline(),
             )
         await bot_api_send(
-            event.chat_id, "📦 الان می‌توانید فایل‌هایتان را بفرستید.",
-            reply_markup=get_main_keyboard(is_admin_user(user_id)),
+            event.chat_id, "🚀 همه‌چی آماده است! فایلت رو بفرست یا فوروارد کن تا برات به سیو مسیج روبیکا ارسال کنم.",
+            reply_markup=get_main_keyboard(is_admin_user(user_id), has_session=True),
         )
 
     except Exception as e:
@@ -3192,7 +3206,7 @@ async def handle_login_otp_input(event) -> None:
                 await bot_api_edit(event.chat_id, status_msg_id, msg, reply_markup=_empty_inline())
             await bot_api_send(
                 event.chat_id, "↩️ به منوی اصلی برگشتید.",
-                reply_markup=get_main_keyboard(is_admin_user(user_id)),
+                reply_markup=get_main_keyboard(is_admin_user(user_id), has_session=user_has_session(user_id)),
             )
 
 
@@ -3221,10 +3235,11 @@ async def start_handler(event: events.NewMessage.Event):
 
         if is_admin_user(user_id):
             await bot_api_send(event.chat_id, "🏠", reply_markup=_remove_reply_kb())
+        has_sess = user_has_session(user_id)
         await bot_api_send(
             event.chat_id,
-            _main_menu_text(),
-            reply_markup=get_main_keyboard(is_admin_user(user_id)),
+            _main_menu_text(has_sess),
+            reply_markup=get_main_keyboard(is_admin_user(user_id), has_session=has_sess),
         )
     except Exception as e:
         print(f"[start_handler] Error for {user_id}: {e}", flush=True)
@@ -3251,7 +3266,7 @@ async def unknown_command_handler(event: events.NewMessage.Event):
                     "• هر فایل، عکس، ویدیو یا صدا را بفرستید تا به پیام‌های ذخیره‌شده‌ی روبیکا منتقل شود.\n"
                     "• دستورهای سریع: /start ، /account ، /file ، /cancel ، /help"
                 ),
-                reply_markup=get_main_keyboard(is_admin_user(user_id)),
+                reply_markup=get_main_keyboard(is_admin_user(user_id), has_session=user_has_session(user_id)),
             )
             return
         if cmd == "/account":
@@ -3272,7 +3287,7 @@ async def unknown_command_handler(event: events.NewMessage.Event):
         await bot_api_send(
             event.chat_id,
             "ℹ️ این دستور شناخته شده نیست. از دکمه‌های منوی پایین استفاده کنید یا /help را بزنید.",
-            reply_markup=get_main_keyboard(is_admin_user(user_id)),
+            reply_markup=get_main_keyboard(is_admin_user(user_id), has_session=user_has_session(user_id)),
         )
     except Exception as e:
         print(f"[unknown_command_handler] Error for {user_id}: {e}", flush=True)
@@ -3290,8 +3305,8 @@ async def contact_handler(event: events.NewMessage.Event):
         if state.get("state") != "phone":
             await bot_api_send(
                 event.chat_id,
-                "ℹ️ برای اتصال اکانت روبیکا، ابتدا از منو «👤 مدیریت اکانت» را بزنید.",
-                reply_markup=get_main_keyboard(is_admin_user(user_id)),
+                "ℹ️ برای اتصال اکانت روبیکا، ابتدا از منو «➕ ثبت اکانت روبیکا» را بزنید.",
+                reply_markup=get_main_keyboard(is_admin_user(user_id), has_session=user_has_session(user_id)),
             )
             return
         contact = event.message.contact
@@ -3771,10 +3786,11 @@ async def text_handler(event: events.NewMessage.Event):
             admin_input_state.pop(user_id, None)
             broadcast_state.pop(user_id, None)
             await bot_api_send(event.chat_id, "🏠", reply_markup=_remove_reply_kb())
+            has_sess = user_has_session(user_id)
             await bot_api_send(
                 event.chat_id,
-                _main_menu_text(),
-                reply_markup=get_main_keyboard(True),
+                _main_menu_text(has_sess),
+                reply_markup=get_main_keyboard(True, has_session=has_sess),
             )
             return
 
@@ -3800,7 +3816,7 @@ async def text_handler(event: events.NewMessage.Event):
     await bot_api_send(
         event.chat_id,
         "📦 یک فایل، عکس، ویدیو یا صدا بفرستید تا به پیام‌های ذخیره‌شده‌ی روبیکا منتقل شود.",
-        reply_markup=get_main_keyboard(is_admin_user(user_id)),
+        reply_markup=get_main_keyboard(is_admin_user(user_id), has_session=user_has_session(user_id)),
     )
 
 
@@ -3843,11 +3859,12 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
     if data == "nav_home":
         await _ans()
         await _abort_login_if_active(user_id)
+        has_sess = user_has_session(user_id)
         await bot_api_edit(
             event.chat_id,
             message.id,
-            _main_menu_text(),
-            reply_markup=get_main_keyboard(is_admin),
+            _main_menu_text(has_sess),
+            reply_markup=get_main_keyboard(is_admin, has_session=has_sess),
         )
         return
 
@@ -3880,11 +3897,12 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
             await send_force_join_prompt(event.chat_id, missing, edit_msg_id=message.id)
             return
         await _ans("✅ عضویت تأیید شد")
+        has_sess = user_has_session(user_id)
         await bot_api_edit(
             event.chat_id,
             message.id,
-            _main_menu_text(),
-            reply_markup=get_main_keyboard(is_admin),
+            _main_menu_text(has_sess),
+            reply_markup=get_main_keyboard(is_admin, has_session=has_sess),
         )
         return
 
