@@ -1,11 +1,13 @@
 # queue_db.py
 """
-Shared SQLite layer for telebot.py and rub.py.
+Shared SQLite database layer for telebot.py and rub.py.
 - WAL mode + BEGIN IMMEDIATE transactions (race-free across processes).
-- Single active/saved file slot per user.
-- Global FIFO upload queue with per-part state tracking (parts_state_json).
-- Lightweight aggregate statistics only.
-- English-only logs/comments/errors; Latin units/digits for sizes, speeds, durations.
+- Global admin-managed settings table.
+- User profiles, Rubika cached name/phone, and ban flag.
+- Single active/saved file slot per user with separate zip_enabled / split_enabled flags.
+- Per-part persistent upload tracking (parts_state_json) + task prioritization.
+- Lightweight overall stats only.
+- English-only logs/comments/errors.
 """
 import html
 import json
@@ -20,7 +22,7 @@ DB_PATH = BASE_DIR / "queue.db"
 
 AUTO_SPLIT_THRESHOLD_BYTES = 99 * 1000 * 1000   # 99 MB
 MAX_SPLIT_PART_BYTES = 95 * 1000 * 1000         # 95 MB hard cap per uploaded .zip
-ZIP_WRAPPER_OVERHEAD_BYTES = 16 * 1024          # reserve for zip headers inside each part
+ZIP_WRAPPER_OVERHEAD_BYTES = 16 * 1024
 MIN_SPLIT_PART_MB = 20
 MAX_SPLIT_PART_MB = 95
 DEFAULT_SPLIT_PART_MB = 95
@@ -33,13 +35,27 @@ SLOT_STATUSES = (
     "failed_upload",
 )
 
+_FA_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
 
-# ─── Formatting helpers (Latin digits & units) ───────────────────────────────
+DEFAULT_SETTINGS = {
+    "global_zip_enabled": "1",
+    "global_split_enabled": "0",
+    "global_split_part_mb": str(DEFAULT_SPLIT_PART_MB),
+    "global_uploads_paused": "0",
+}
+
+
+# ─── Formatting helpers ──────────────────────────────────────────────────────
 
 def escape_html(value: Any) -> str:
     if value is None:
         return ""
     return html.escape(str(value), quote=False)
+
+
+def fa_num(value: Any) -> str:
+    """Converts ASCII digits to Persian digits."""
+    return str(value).translate(_FA_DIGITS)
 
 
 def safe_filename(name: str) -> str:
@@ -55,6 +71,7 @@ def make_safe_stored_name(original_name: str, task_id: int) -> str:
 
 
 def format_size(size_bytes: int) -> str:
+    """Latin size with a space between number and unit (e.g. '23.40 MB')."""
     size_bytes = max(int(size_bytes or 0), 0)
     if size_bytes < 1024:
         return f"{size_bytes} B"
@@ -66,6 +83,7 @@ def format_size(size_bytes: int) -> str:
 
 
 def format_speed(speed_bps: float) -> str:
+    """Latin speed with a space between number and unit (e.g. '10.16 MB/s')."""
     speed_bps = max(float(speed_bps or 0), 0.0)
     if speed_bps < 1024:
         return f"{speed_bps:.0f} B/s"
@@ -76,17 +94,18 @@ def format_speed(speed_bps: float) -> str:
     return f"{speed_bps / 1024 ** 3:.2f} GB/s"
 
 
-def format_duration(seconds: float) -> str:
-    seconds = max(int(round(seconds or 0)), 0)
-    if seconds < 60:
-        return f"{seconds}s"
-    if seconds < 3600:
-        m = seconds // 60
-        s = seconds % 60
-        return f"{m}m {s}s" if s > 0 else f"{m}m"
-    h = seconds // 3600
-    m = (seconds % 3600) // 60
-    return f"{h}h {m}m" if m > 0 else f"{h}h"
+def format_duration_fa(seconds: float) -> str:
+    """Persian duration text with Persian digits (e.g. '۱ دقیقه و ۲۵ ثانیه')."""
+    sec = max(int(round(seconds or 0)), 0)
+    if sec < 60:
+        return f"{fa_num(sec)} ثانیه"
+    if sec < 3600:
+        m = sec // 60
+        s = sec % 60
+        return f"{fa_num(m)} دقیقه و {fa_num(s)} ثانیه" if s > 0 else f"{fa_num(m)} دقیقه"
+    h = sec // 3600
+    m = (sec % 3600) // 60
+    return f"{fa_num(h)} ساعت و {fa_num(m)} دقیقه" if m > 0 else f"{fa_num(h)} ساعت"
 
 
 def compute_split_plan(
@@ -96,8 +115,7 @@ def compute_split_plan(
 ) -> Tuple[int, int, List[int]]:
     """
     Returns (slice_bytes, total_parts, part_sizes_list).
-    slice_bytes == 0 means upload as a single .zip without splitting.
-    Files above 99 MB are ALWAYS auto-split with parts capped at 95 MB.
+    Files strictly above 99 MB are ALWAYS split (capped at 95 MB per part).
     """
     file_size = max(int(file_size or 0), 0)
     clamped_mb = min(max(int(split_part_mb or DEFAULT_SPLIT_PART_MB), MIN_SPLIT_PART_MB), MAX_SPLIT_PART_MB)
@@ -129,13 +147,13 @@ def format_part_sizes_summary(part_sizes: List[int]) -> str:
     if len(part_sizes) == 1:
         return format_size(part_sizes[0])
     if len(part_sizes) <= 4:
-        return " | ".join(f"P{i}: {format_size(sz)}" for i, sz in enumerate(part_sizes, start=1))
+        return " | ".join(f"پارت {fa_num(i)}: {format_size(sz)}" for i, sz in enumerate(part_sizes, start=1))
     first = part_sizes[0]
     last = part_sizes[-1]
     full_count = len(part_sizes) - 1
     if all(sz == first for sz in part_sizes[:-1]):
-        return f"{full_count} × {format_size(first)} + P{len(part_sizes)}: {format_size(last)}"
-    return f"{len(part_sizes)} parts (~{format_size(first)} each, last: {format_size(last)})"
+        return f"{fa_num(full_count)} × {format_size(first)} + پارت {fa_num(len(part_sizes))}: {format_size(last)}"
+    return f"{fa_num(len(part_sizes))} پارت (حدود {format_size(first)}، آخری: {format_size(last)})"
 
 
 # ─── Per-part state helpers ──────────────────────────────────────────────────
@@ -163,7 +181,6 @@ def parse_parts_state(raw: Optional[str], total_parts: int, fallback_done: int =
 
 
 def count_parts_state(state: Dict[str, str], total_parts: int) -> Tuple[int, int, int]:
-    """Returns (done_count, failed_count, pending_count)."""
     total_parts = max(int(total_parts or 1), 1)
     done_cnt = 0
     failed_cnt = 0
@@ -185,6 +202,26 @@ def first_unfinished_part(state: Dict[str, str], total_parts: int) -> int:
         if state.get(str(i), "pending") != "done":
             return i
     return 0
+
+
+def format_parts_strip(state: Dict[str, str], total_parts: int, active_part: int = 0) -> str:
+    """Compact visual strip for parts status (shows up to 12 parts inline)."""
+    total_parts = max(int(total_parts or 1), 1)
+    if total_parts > 12:
+        d, f, p = count_parts_state(state, total_parts)
+        return f"✅ {fa_num(d)} | ❌ {fa_num(f)} | ⏳ {fa_num(p)}"
+    items = []
+    for i in range(1, total_parts + 1):
+        st = state.get(str(i), "pending")
+        if i == active_part and st != "done":
+            items.append(f"{fa_num(i)}:☁️")
+        elif st == "done":
+            items.append(f"{fa_num(i)}:✅")
+        elif st == "failed":
+            items.append(f"{fa_num(i)}:❌")
+        else:
+            items.append(f"{fa_num(i)}:⏳")
+    return "  ".join(items)
 
 
 # ─── Connection & transactions ───────────────────────────────────────────────
@@ -235,20 +272,36 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, definition
         print(f"[DB] Added column {table}.{column}", flush=True)
 
 
-# ─── Schema initialization & migration ───────────────────────────────────────
+# ─── Schema init & safe migration ────────────────────────────────────────────
 
 def init_db() -> None:
     conn = _connect()
     try:
         conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA synchronous=NORMAL;")
+
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS settings (
+                key   TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+        """)
+        for k, v in DEFAULT_SETTINGS.items():
+            conn.execute(
+                "INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)",
+                (k, v),
+            )
+
         conn.execute("""
             CREATE TABLE IF NOT EXISTS users (
                 user_id       INTEGER PRIMARY KEY,
                 first_seen    REAL NOT NULL,
                 last_seen     REAL NOT NULL,
                 split_enabled INTEGER NOT NULL DEFAULT 0,
-                split_part_mb INTEGER NOT NULL DEFAULT 95
+                split_part_mb INTEGER NOT NULL DEFAULT 95,
+                rubika_name   TEXT,
+                rubika_phone  TEXT,
+                is_banned     INTEGER NOT NULL DEFAULT 0
             )
         """)
         conn.execute("""
@@ -267,6 +320,9 @@ def init_db() -> None:
                 rubika_target    TEXT NOT NULL DEFAULT 'me',
                 target_display   TEXT NOT NULL DEFAULT 'Saved Messages',
                 user_session     TEXT NOT NULL DEFAULT '',
+                zip_enabled      INTEGER NOT NULL DEFAULT 1,
+                split_enabled    INTEGER NOT NULL DEFAULT 0,
+                split_part_mb    INTEGER NOT NULL DEFAULT 95,
                 split_part_bytes INTEGER NOT NULL DEFAULT 0,
                 total_parts      INTEGER NOT NULL DEFAULT 1,
                 uploaded_parts   INTEGER NOT NULL DEFAULT 0,
@@ -291,7 +347,13 @@ def init_db() -> None:
         # Migrations for older queue.db files
         _ensure_column(conn, "users", "split_enabled", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "users", "split_part_mb", "INTEGER NOT NULL DEFAULT 95")
+        _ensure_column(conn, "users", "rubika_name", "TEXT")
+        _ensure_column(conn, "users", "rubika_phone", "TEXT")
+        _ensure_column(conn, "users", "is_banned", "INTEGER NOT NULL DEFAULT 0")
 
+        _ensure_column(conn, "tasks", "zip_enabled", "INTEGER NOT NULL DEFAULT 1")
+        _ensure_column(conn, "tasks", "split_enabled", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(conn, "tasks", "split_part_mb", "INTEGER NOT NULL DEFAULT 95")
         _ensure_column(conn, "tasks", "split_part_bytes", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "tasks", "total_parts", "INTEGER NOT NULL DEFAULT 1")
         _ensure_column(conn, "tasks", "uploaded_parts", "INTEGER NOT NULL DEFAULT 0")
@@ -313,7 +375,46 @@ def init_db() -> None:
         conn.close()
 
 
-# ─── Users & settings ────────────────────────────────────────────────────────
+# ─── Global admin settings ───────────────────────────────────────────────────
+
+def get_global_settings() -> Dict[str, Any]:
+    with _ro() as conn:
+        rows = conn.execute("SELECT key, value FROM settings").fetchall()
+    raw = {**DEFAULT_SETTINGS, **{r["key"]: r["value"] for r in rows}}
+    try:
+        part_mb = min(max(int(raw["global_split_part_mb"]), MIN_SPLIT_PART_MB), MAX_SPLIT_PART_MB)
+    except Exception:
+        part_mb = DEFAULT_SPLIT_PART_MB
+    return {
+        "zip_enabled": raw["global_zip_enabled"] == "1",
+        "split_enabled": raw["global_split_enabled"] == "1",
+        "split_part_mb": part_mb,
+        "uploads_paused": raw["global_uploads_paused"] == "1",
+    }
+
+
+def set_global_setting(key: str, value: str) -> None:
+    if key not in DEFAULT_SETTINGS:
+        raise ValueError(f"Unknown setting key: {key}")
+    with _tx() as conn:
+        conn.execute(
+            """
+            INSERT INTO settings(key, value) VALUES(?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """,
+            (key, str(value)),
+        )
+
+
+def are_uploads_paused() -> bool:
+    with _ro() as conn:
+        row = conn.execute(
+            "SELECT value FROM settings WHERE key = 'global_uploads_paused'"
+        ).fetchone()
+    return bool(row and row["value"] == "1")
+
+
+# ─── Users management ────────────────────────────────────────────────────────
 
 def touch_user(user_id: int) -> None:
     now = time.time()
@@ -328,51 +429,111 @@ def touch_user(user_id: int) -> None:
         )
 
 
-def get_user_settings(user_id: int) -> Dict[str, Any]:
-    touch_user(user_id)
+def update_user_rubika_profile(user_id: int, name: str, phone: str) -> None:
+    now = time.time()
+    with _tx() as conn:
+        conn.execute(
+            """
+            INSERT INTO users(user_id, first_seen, last_seen, rubika_name, rubika_phone)
+            VALUES(?, ?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                last_seen = excluded.last_seen,
+                rubika_name = excluded.rubika_name,
+                rubika_phone = excluded.rubika_phone
+            """,
+            (int(user_id), now, now, (name or "").strip(), (phone or "").strip()),
+        )
+
+
+def clear_user_rubika_profile(user_id: int) -> None:
+    with _tx() as conn:
+        conn.execute(
+            "UPDATE users SET rubika_name = NULL, rubika_phone = NULL WHERE user_id = ?",
+            (int(user_id),),
+        )
+
+
+def is_user_banned(user_id: int) -> bool:
+    with _ro() as conn:
+        row = conn.execute("SELECT is_banned FROM users WHERE user_id = ?", (int(user_id),)).fetchone()
+    return bool(row and row["is_banned"])
+
+
+def set_user_banned(user_id: int, banned: bool) -> None:
+    now = time.time()
+    with _tx() as conn:
+        conn.execute(
+            """
+            INSERT INTO users(user_id, first_seen, last_seen, is_banned)
+            VALUES(?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                last_seen = excluded.last_seen,
+                is_banned = excluded.is_banned
+            """,
+            (int(user_id), now, now, 1 if banned else 0),
+        )
+
+
+def get_users_page(page: int = 0, page_size: int = 8) -> Tuple[List[Dict[str, Any]], int]:
+    page = max(int(page), 0)
+    page_size = max(int(page_size), 1)
+    offset = page * page_size
+    placeholders = ",".join("?" for _ in SLOT_STATUSES)
+    with _ro() as conn:
+        total = int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+        rows = conn.execute(
+            f"""
+            SELECT
+                u.user_id,
+                u.rubika_name,
+                u.rubika_phone,
+                u.is_banned,
+                u.last_seen,
+                SUM(CASE WHEN t.status = 'done' THEN 1 ELSE 0 END) AS done_cnt,
+                SUM(CASE WHEN t.status IN ('failed_upload', 'failed_final', 'failed') THEN 1 ELSE 0 END) AS failed_cnt,
+                SUM(CASE WHEN t.status IN ({placeholders}) THEN 1 ELSE 0 END) AS active_cnt,
+                COALESCE(SUM(CASE WHEN t.status = 'done' THEN t.file_size ELSE 0 END), 0) AS bytes_ul
+            FROM users u
+            LEFT JOIN tasks t ON t.user_id = u.user_id
+            GROUP BY u.user_id
+            ORDER BY active_cnt DESC, u.last_seen DESC
+            LIMIT ? OFFSET ?
+            """,
+            (*SLOT_STATUSES, page_size, offset),
+        ).fetchall()
+    return [dict(r) for r in rows], total
+
+
+def get_user_detail(user_id: int) -> Optional[Dict[str, Any]]:
     with _ro() as conn:
         row = conn.execute(
-            "SELECT split_enabled, split_part_mb FROM users WHERE user_id = ?",
+            """
+            SELECT
+                u.user_id,
+                u.first_seen,
+                u.last_seen,
+                u.rubika_name,
+                u.rubika_phone,
+                u.is_banned,
+                SUM(CASE WHEN t.status = 'done' THEN 1 ELSE 0 END) AS done_cnt,
+                SUM(CASE WHEN t.status IN ('failed_upload', 'failed_final', 'failed') THEN 1 ELSE 0 END) AS failed_cnt,
+                SUM(CASE WHEN t.status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled_cnt,
+                COALESCE(SUM(CASE WHEN t.status = 'done' THEN t.file_size ELSE 0 END), 0) AS bytes_ul
+            FROM users u
+            LEFT JOIN tasks t ON t.user_id = u.user_id
+            WHERE u.user_id = ?
+            GROUP BY u.user_id
+            """,
             (int(user_id),),
         ).fetchone()
     if row is None:
-        return {"split_enabled": False, "split_part_mb": DEFAULT_SPLIT_PART_MB}
-    mb = min(max(int(row["split_part_mb"] or DEFAULT_SPLIT_PART_MB), MIN_SPLIT_PART_MB), MAX_SPLIT_PART_MB)
-    return {"split_enabled": bool(row["split_enabled"]), "split_part_mb": mb}
+        return None
+    d = dict(row)
+    d["active_task"] = get_user_slot_task(user_id)
+    return d
 
 
-def set_user_split_enabled(user_id: int, enabled: bool) -> None:
-    now = time.time()
-    with _tx() as conn:
-        conn.execute(
-            """
-            INSERT INTO users(user_id, first_seen, last_seen, split_enabled)
-            VALUES(?, ?, ?, ?)
-            ON CONFLICT(user_id) DO UPDATE SET
-                last_seen = excluded.last_seen,
-                split_enabled = excluded.split_enabled
-            """,
-            (int(user_id), now, now, 1 if enabled else 0),
-        )
-
-
-def set_user_split_part_mb(user_id: int, part_mb: int) -> None:
-    clamped = min(max(int(part_mb), MIN_SPLIT_PART_MB), MAX_SPLIT_PART_MB)
-    now = time.time()
-    with _tx() as conn:
-        conn.execute(
-            """
-            INSERT INTO users(user_id, first_seen, last_seen, split_part_mb)
-            VALUES(?, ?, ?, ?)
-            ON CONFLICT(user_id) DO UPDATE SET
-                last_seen = excluded.last_seen,
-                split_part_mb = excluded.split_part_mb
-            """,
-            (int(user_id), now, now, clamped),
-        )
-
-
-# ─── Single-slot task creation & replacement ─────────────────────────────────
+# ─── Single-slot task management ─────────────────────────────────────────────
 
 def get_user_slot_task(user_id: int) -> Optional[Dict[str, Any]]:
     placeholders = ",".join("?" for _ in SLOT_STATUSES)
@@ -403,6 +564,9 @@ def create_or_replace_task(
     caption: str,
     file_size: int,
     user_session: str,
+    zip_enabled: bool,
+    split_enabled: bool,
+    split_part_mb: int,
     split_part_bytes: int,
     total_parts: int,
     status_msg_id: Optional[int] = None,
@@ -464,10 +628,11 @@ def create_or_replace_task(
                 user_id, chat_id, original_msg_id, status_msg_id,
                 file_name, caption, file_size,
                 rubika_target, target_display, user_session,
+                zip_enabled, split_enabled, split_part_mb,
                 split_part_bytes, total_parts, uploaded_parts, current_part, failed_part,
                 parts_state_json, status, created_at
             )
-            VALUES(?, ?, ?, ?, ?, ?, ?, 'me', 'Saved Messages', ?, ?, ?, 0, 0, 0, ?, 'waiting_download', ?)
+            VALUES(?, ?, ?, ?, ?, ?, ?, 'me', 'Saved Messages', ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, 'waiting_download', ?)
             """,
             (
                 int(user_id),
@@ -478,6 +643,9 @@ def create_or_replace_task(
                 caption or "",
                 int(file_size or 0),
                 user_session or "",
+                1 if zip_enabled else 0,
+                1 if split_enabled else 0,
+                int(split_part_mb or DEFAULT_SPLIT_PART_MB),
                 int(split_part_bytes or 0),
                 max(int(total_parts or 1), 1),
                 parts_json,
@@ -608,6 +776,12 @@ def mark_task_queued(
 def claim_next_upload() -> Optional[Dict[str, Any]]:
     now = time.time()
     with _tx() as conn:
+        paused = conn.execute(
+            "SELECT value FROM settings WHERE key = 'global_uploads_paused'"
+        ).fetchone()
+        if paused and paused["value"] == "1":
+            return None
+
         busy = conn.execute("SELECT id FROM tasks WHERE status = 'uploading' LIMIT 1").fetchone()
         if busy is not None:
             return None
@@ -637,6 +811,27 @@ def claim_next_upload() -> Optional[Dict[str, Any]]:
             )
             updated = conn.execute("SELECT * FROM tasks WHERE id = ?", (row["id"],)).fetchone()
             return _row_to_dict(updated)
+
+
+def prioritize_queued_task(task_id: int) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
+    """Moves a queued task to the front of the FIFO upload queue."""
+    with _tx() as conn:
+        row = conn.execute("SELECT * FROM tasks WHERE id = ?", (int(task_id),)).fetchone()
+        if row is None:
+            return False, "not_found", None
+        if row["status"] != "queued":
+            return False, "not_queued", dict(row)
+        min_row = conn.execute(
+            "SELECT MIN(queued_at) AS min_q FROM tasks WHERE status = 'queued'"
+        ).fetchone()
+        min_q = float(min_row["min_q"]) if min_row and min_row["min_q"] is not None else time.time()
+        new_q = min_q - 1.0
+        conn.execute("UPDATE tasks SET queued_at = ? WHERE id = ?", (new_q, int(task_id)))
+        updated = dict(conn.execute("SELECT * FROM tasks WHERE id = ?", (int(task_id),)).fetchone())
+        pos, total = _queue_position_on_conn(conn, task_id)
+        updated["queue_pos"] = pos
+        updated["total_queued"] = total
+        return True, "prioritized", updated
 
 
 def update_task_parts_state(
@@ -796,7 +991,6 @@ def retry_failed_task(
     requester_id: int,
     is_admin: bool = False,
 ) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
-    """Re-queues a failed_upload task, preserving all completed and pending parts."""
     now = time.time()
     with _tx() as conn:
         row = conn.execute("SELECT * FROM tasks WHERE id = ?", (int(task_id),)).fetchone()
@@ -903,7 +1097,7 @@ def cancel_user_tasks_on_logout(user_id: int) -> List[Dict[str, Any]]:
                         delete_requested = 1,
                         error_code = 'session_removed',
                         error_stage = 'session',
-                        error_text = 'Rubika session removed by user',
+                        error_text = 'Rubika session removed',
                         current_part = 0,
                         finished_at = ?
                     WHERE id = ?
@@ -963,7 +1157,13 @@ def _queue_position_on_conn(conn: sqlite3.Connection, task_id: int) -> Tuple[int
 def get_task(task_id: int) -> Optional[Dict[str, Any]]:
     with _ro() as conn:
         row = conn.execute("SELECT * FROM tasks WHERE id = ?", (int(task_id),)).fetchone()
-        return _row_to_dict(row)
+        if row is None:
+            return None
+        d = dict(row)
+        pos, total = _queue_position_on_conn(conn, d["id"])
+        d["queue_pos"] = pos
+        d["total_queued"] = total
+        return d
 
 
 def get_queue_position(task_id: int) -> Tuple[int, int]:
@@ -975,10 +1175,7 @@ def get_queued_tasks_with_positions() -> List[Dict[str, Any]]:
     with _ro() as conn:
         rows = conn.execute(
             """
-            SELECT id, user_id, chat_id, status_msg_id, file_name, stored_name,
-                   file_size, total_parts, uploaded_parts, parts_state_json,
-                   queued_at, cancel_requested
-            FROM tasks
+            SELECT * FROM tasks
             WHERE status = 'queued'
             ORDER BY queued_at ASC, id ASC
             """
@@ -1024,7 +1221,6 @@ def get_all_active_tasks() -> List[Dict[str, Any]]:
 
 
 def get_all_kept_file_paths() -> Set[str]:
-    """Paths of files that belong to active or retryable tasks (safe from orphan cleanup)."""
     placeholders = ",".join("?" for _ in SLOT_STATUSES)
     with _ro() as conn:
         rows = conn.execute(
@@ -1034,7 +1230,7 @@ def get_all_kept_file_paths() -> Set[str]:
     return {str(Path(r["file_path"]).resolve()) for r in rows if r["file_path"]}
 
 
-def get_queue_counts() -> Dict[str, int]:
+def get_queue_counts() -> Dict[str, Any]:
     placeholders = ",".join("?" for _ in SLOT_STATUSES)
     with _ro() as conn:
         rows = conn.execute(
@@ -1045,7 +1241,7 @@ def get_queue_counts() -> Dict[str, int]:
             """,
             SLOT_STATUSES,
         ).fetchall()
-        counts = {
+        counts: Dict[str, Any] = {
             "waiting_download": 0,
             "downloading": 0,
             "queued": 0,
@@ -1060,6 +1256,7 @@ def get_queue_counts() -> Dict[str, int]:
             + counts["queued"]
             + counts["uploading"]
         )
+        counts["paused"] = are_uploads_paused()
         return counts
 
 
@@ -1150,9 +1347,9 @@ def recover_interrupted_uploads() -> List[Dict[str, Any]]:
 # ─── Lightweight overall stats ───────────────────────────────────────────────
 
 def get_simple_stats() -> Dict[str, Any]:
-    """Minimal, accurate overall statistics — no bloat."""
     with _ro() as conn:
         total_users = int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+        banned_users = int(conn.execute("SELECT COUNT(*) FROM users WHERE is_banned = 1").fetchone()[0])
 
         status_rows = conn.execute(
             "SELECT status, COUNT(*) AS cnt FROM tasks GROUP BY status"
@@ -1183,27 +1380,13 @@ def get_simple_stats() -> Dict[str, Any]:
         total_ul_sec = float(ul_agg["total_seconds"]) if ul_agg else 0.0
         avg_ul_speed = (total_ul_bytes / total_ul_sec) if total_ul_sec > 0 else 0.0
 
-        user_rows = conn.execute(
-            """
-            SELECT
-                u.user_id,
-                SUM(CASE WHEN t.status = 'done' THEN 1 ELSE 0 END) AS done_cnt,
-                SUM(CASE WHEN t.status IN ('failed_upload', 'failed_final', 'failed') THEN 1 ELSE 0 END) AS failed_cnt,
-                COALESCE(SUM(CASE WHEN t.status = 'done' THEN t.file_size ELSE 0 END), 0) AS bytes_ul
-            FROM users u
-            LEFT JOIN tasks t ON t.user_id = u.user_id
-            GROUP BY u.user_id
-            ORDER BY done_cnt DESC, u.last_seen DESC
-            """
-        ).fetchall()
-
     return {
         "total_users": total_users,
+        "banned_users": banned_users,
         "done": done_cnt,
         "failed": failed_cnt,
         "cancelled": cancelled_cnt,
         "total_ul_bytes": total_ul_bytes,
         "avg_ul_speed": avg_ul_speed,
         "counts": get_queue_counts(),
-        "users": [dict(r) for r in user_rows],
     }

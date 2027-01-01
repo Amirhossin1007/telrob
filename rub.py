@@ -1,15 +1,16 @@
 # rub.py
 """
 Rubika upload worker:
-- Strictly FIFO queue powered by queue_db.py (SQLite WAL).
+- Strictly FIFO queue powered by queue_db.py (SQLite WAL), respecting admin pause flag.
 - Saved Messages ("me") only.
-- Uploads valid .zip files; multi-part archives wrap each slice as <stem>_partXofN.zip
-  containing <stem>.zip.00X so Rubika always sees MIME=zip and part numbers are clear.
-- Hard 60-second timeout per single file or part.
-- Per-part persistent state: if part K fails, completed parts stay done and remaining parts
-  stay pending; retrying resumes at part K and continues through all remaining parts.
-- English-only logs/comments/errors; clean Persian Telegram messages with purposeful emojis
-  and Latin units/digits (MB, KB, GB, MB/s, s, m, h).
+- Uploads single files as-is (or .zip if compression was enabled).
+- For split files, wraps each slice as <stem>_partXofN.zip (ZIP_STORED) containing
+  <inner_name>.00X so Rubika always accepts MIME=zip and every filename shows its part number.
+- Sequential part upload with a 2s cooldown between parts to avoid rapid-fire Rubika throttling.
+- Strict 60-second timeout per file or per part.
+- Per-part persistent state: completed parts stay done, failed part is marked failed,
+  remaining parts stay pending; retry resumes at the failed part and continues all remaining parts.
+- English-only logs/comments/errors; Persian Telegram UI with Persian counts/times and Latin sizes/speeds (with space).
 """
 import asyncio
 import json
@@ -42,7 +43,8 @@ PARTS_DIR.mkdir(parents=True, exist_ok=True)
 
 TG_API_BASE = f"https://api.telegram.org/bot{BOT_TOKEN}"
 COPY_BUF_SIZE = 4 * 1024 * 1024
-PART_UPLOAD_TIMEOUT_SEC = 60     # strict 1-minute timeout per file or part
+PART_UPLOAD_TIMEOUT_SEC = 60
+INTER_PART_DELAY_SEC = 2.0
 MAX_UPLOAD_RESETS = 1
 
 _http = requests.Session()
@@ -101,7 +103,6 @@ def _remove_session_files(session_name: str) -> None:
 # ─── Error classification ────────────────────────────────────────────────────
 
 def _classify_error(error_str: str) -> Tuple[str, str, bool]:
-    """Returns (error_code, short_persian_reason, is_retryable)."""
     low = (error_str or "").lower()
 
     if any(k in low for k in ("not_registered", "invalid_auth", "unregistered", "authkey", "no session")):
@@ -111,10 +112,17 @@ def _classify_error(error_str: str) -> Tuple[str, str, bool]:
             False,
         )
 
+    if "no space left" in low or "enospc" in low:
+        return (
+            "disk_full",
+            "فضای خالی سرور برای ساخت پارت موقت کافی نیست. کمی بعد دوباره تلاش کنید.",
+            True,
+        )
+
     if "timeout" in low or "timed out" in low:
         return (
             "timeout",
-            f"آپلود بیش از {PART_UPLOAD_TIMEOUT_SEC}s طول کشید و متوقف شد.",
+            f"آپلود بیش از {db.fa_num(PART_UPLOAD_TIMEOUT_SEC)} ثانیه طول کشید و متوقف شد.",
             True,
         )
 
@@ -142,7 +150,7 @@ def _classify_error(error_str: str) -> Tuple[str, str, bool]:
     if any(k in low for k in ("file too large", "size_limit", "too_big")):
         return (
             "size_limit",
-            "روبیکا این حجم را قبول نکرد. در تنظیمات اندازه‌ی پارت‌ها را کوچک‌تر کنید.",
+            "روبیکا این حجم را قبول نکرد. پارت‌بندی را با اندازه‌ی کوچک‌تر امتحان کنید.",
             True,
         )
 
@@ -171,7 +179,11 @@ def _inline_cancel_markup(task_id: int) -> dict:
 
 
 def _inline_retry_markup(task_id: int, failed_part: int, total_parts: int) -> dict:
-    retry_label = f"🔁 تلاش مجدد پارت {failed_part}" if total_parts > 1 else "🔁 تلاش مجدد"
+    retry_label = (
+        f"🔁 تلاش مجدد پارت {db.fa_num(failed_part)}"
+        if total_parts > 1
+        else "🔁 تلاش مجدد"
+    )
     return {
         "inline_keyboard": [
             [
@@ -250,7 +262,7 @@ def _tg_api_send(chat_id: int, text: str, reply_markup: Optional[dict] = None) -
     return None
 
 
-# ─── Rubpy upload patch (rubpy==7.3.5, tuned for 60s timeout) ───────────────
+# ─── Rubpy upload patch (rubpy==7.3.5, tuned for 60s hard timeout) ──────────
 
 def _patch_rubpy_upload(rub_client) -> None:
     async def _patched_upload_file(
@@ -279,7 +291,7 @@ def _patch_rubpy_upload(rub_client) -> None:
         else:
             raise TypeError("file must be str path or bytes.")
 
-        mime = mime or (file_name.rsplit(".", 1)[-1] if "." in file_name else "zip")
+        mime = mime or (file_name.rsplit(".", 1)[-1] if "." in file_name else "bin")
         log = logging.getLogger("rubpy")
 
         result = await self.client.request_send_file(file_name, file_size, mime)
@@ -372,14 +384,14 @@ def send_file_to_rubika(file_path: str, caption: str, session_name: str) -> floa
         raise RuntimeError("File not found.")
 
     cap = caption.strip() if caption else None
-    file_size_mb = os.path.getsize(file_path) / (1024 * 1024)
+    file_size = os.path.getsize(file_path)
 
     rub = RubikaClient(name=session_name, timeout=25)
     try:
         rub.start()
         _patch_rubpy_upload(rub)
         print(
-            f"[Upload] Sending {os.path.basename(file_path)} | size={file_size_mb:.2f} MB | hard_timeout={PART_UPLOAD_TIMEOUT_SEC}s",
+            f"[Upload] Sending {os.path.basename(file_path)} | size={db.format_size(file_size)} | timeout={PART_UPLOAD_TIMEOUT_SEC}s",
             flush=True,
         )
         t_upload = time.time()
@@ -405,28 +417,23 @@ def _upload_worker_proc(file_path: str, caption: str, session_name: str, conn) -
         conn.close()
 
 
-# ─── Streaming ZIP part wrapper ──────────────────────────────────────────────
+# ─── Streaming part wrapper ──────────────────────────────────────────────────
 
 def _build_part_zip(
-    source_zip: Path,
+    source_path: Path,
     part_zip_path: Path,
     inner_member_name: str,
     part_index: int,
     slice_bytes: int,
     total_size: int,
 ) -> int:
-    """
-    Streams slice [ (part_index-1)*slice_bytes : part_index*slice_bytes ] from source_zip
-    into a valid stored .zip file so Rubika always accepts it (MIME=zip) and the filename
-    clearly indicates the partition number.
-    """
     start = (part_index - 1) * slice_bytes
     remaining = min(slice_bytes, max(total_size - start, 0))
     part_zip_path.parent.mkdir(parents=True, exist_ok=True)
     if part_zip_path.exists():
         part_zip_path.unlink(missing_ok=True)
 
-    with open(source_zip, "rb") as src, zipfile.ZipFile(
+    with open(source_path, "rb") as src, zipfile.ZipFile(
         part_zip_path, mode="w", compression=zipfile.ZIP_STORED, allowZip64=True
     ) as zf:
         src.seek(start)
@@ -440,10 +447,13 @@ def _build_part_zip(
                 dst.write(chunk)
                 remaining -= len(chunk)
 
-    return part_zip_path.stat().st_size
+    size = part_zip_path.stat().st_size
+    if size <= 0:
+        raise RuntimeError(f"Generated empty part archive: {part_zip_path.name}")
+    return size
 
 
-# ─── Message formatting (tasteful emojis, Latin units/digits) ───────────────
+# ─── Message formatting ──────────────────────────────────────────────────────
 
 def _format_upload_text(
     task_id: int,
@@ -452,23 +462,37 @@ def _format_upload_text(
     total_parts: int,
     part_size: int,
     total_size: int,
-    done_cnt: int,
+    parts_state: Dict[str, str],
     elapsed_sec: float,
 ) -> str:
     lines = [
         "☁️ <b>در حال آپلود به روبیکا</b>",
         "",
-        f"🔢 کد: <code>#{task_id}</code>",
+        f"🔢 کد: <code>#{db.fa_num(task_id)}</code>",
         f"📄 فایل: <code>{db.escape_html(display_name)}</code>",
     ]
     if total_parts > 1:
-        lines.append(f"🧩 پارت: {part_index}/{total_parts} ({db.format_size(part_size)} از {db.format_size(total_size)})")
-        if done_cnt > 0:
-            lines.append(f"✅ ارسال‌شده: {done_cnt}/{total_parts}")
+        lines.append(
+            f"🧩 پارت {db.fa_num(part_index)} از {db.fa_num(total_parts)} "
+            f"({db.format_size(part_size)} از کل {db.format_size(total_size)})"
+        )
+        lines.append(f"📊 وضعیت: {db.format_parts_strip(parts_state, total_parts, active_part=part_index)}")
     else:
         lines.append(f"📏 حجم: {db.format_size(total_size)}")
-    lines.append(f"⏱ زمان: {db.format_duration(elapsed_sec)} / {PART_UPLOAD_TIMEOUT_SEC}s")
+    lines.append(
+        f"⏱ زمان: {db.format_duration_fa(elapsed_sec)} از {db.fa_num(PART_UPLOAD_TIMEOUT_SEC)} ثانیه"
+    )
     return "\n".join(lines)
+
+
+def _sleep_cancellable(task_id: int, seconds: float) -> None:
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if _shutdown:
+            raise _WorkerShutdown()
+        if db.is_cancel_requested(task_id):
+            raise _UploadCancelled()
+        time.sleep(0.25)
 
 
 def _send_one_part_with_timeout(
@@ -483,9 +507,8 @@ def _send_one_part_with_timeout(
     total_parts: int,
     part_size: int,
     total_size: int,
-    done_cnt: int,
+    parts_state: Dict[str, str],
 ) -> float:
-    """Runs upload in a killable subprocess with a strict 60s timeout."""
     parent_conn, child_conn = multiprocessing.Pipe(duplex=False)
     p = multiprocessing.Process(
         target=_upload_worker_proc,
@@ -534,7 +557,7 @@ def _send_one_part_with_timeout(
             if chat_id and status_msg_id and (time.time() - last_edit_time >= 2.0):
                 text = _format_upload_text(
                     task_id, display_name, part_index, total_parts,
-                    part_size, total_size, done_cnt, elapsed,
+                    part_size, total_size, parts_state, elapsed,
                 )
                 _tg_api_edit(chat_id, status_msg_id, text, reply_markup=_inline_cancel_markup(task_id))
                 last_edit_time = time.time()
@@ -564,7 +587,7 @@ def process_task(task: Dict[str, Any]) -> None:
     status_msg_id = int(task.get("status_msg_id") or 0)
     file_path = task.get("file_path") or ""
     base_caption = task.get("caption") or ""
-    display_name = task.get("stored_name") or task.get("file_name") or "file.zip"
+    display_name = task.get("stored_name") or task.get("file_name") or "file"
     user_session = task.get("user_session") or ""
     source_path = Path(file_path) if file_path else None
 
@@ -586,7 +609,7 @@ def process_task(task: Dict[str, Any]) -> None:
                 _tg_api_edit(
                     chat_id,
                     status_msg_id,
-                    f"🛑 <b>آپلود لغو شد و فایل پاک شد</b>\n\n🔢 کد: <code>#{task_id}</code>",
+                    f"🛑 <b>آپلود لغو شد و فایل پاک شد</b>\n\n🔢 کد: <code>#{db.fa_num(task_id)}</code>",
                     reply_markup=_empty_inline_markup(),
                     important=True,
                 )
@@ -594,6 +617,7 @@ def process_task(task: Dict[str, Any]) -> None:
 
         if not _session_exists(user_session):
             db.mark_task_failed_final(task_id, "session_invalid", "Rubika session missing", stage="upload")
+            db.clear_user_rubika_profile(int(task["user_id"]))
             _remove_file_quiet(source_path)
             if chat_id and status_msg_id:
                 _tg_api_edit(
@@ -601,8 +625,8 @@ def process_task(task: Dict[str, Any]) -> None:
                     status_msg_id,
                     (
                         "🔐 <b>نشست روبیکا یافت نشد</b>\n\n"
-                        f"🔢 کد: <code>#{task_id}</code>\n"
-                        "فایل ذخیره‌شده هم پاک شد. از «مدیریت اکانت» دوباره وارد شوید."
+                        f"🔢 کد: <code>#{db.fa_num(task_id)}</code>\n"
+                        "فایل ذخیره‌شده هم پاک شد. از «👤 مدیریت اکانت» دوباره وارد شوید."
                     ),
                     reply_markup=_empty_inline_markup(),
                     important=True,
@@ -610,14 +634,14 @@ def process_task(task: Dict[str, Any]) -> None:
             return
 
         if not source_path or not source_path.exists():
-            db.mark_task_failed_final(task_id, "file_missing", "Local archive missing on server", stage="upload")
+            db.mark_task_failed_final(task_id, "file_missing", "Local file missing on server", stage="upload")
             if chat_id and status_msg_id:
                 _tg_api_edit(
                     chat_id,
                     status_msg_id,
                     (
-                        "🗑️ <b>فایل روی سرور پیدا نشد</b>\n\n"
-                        f"🔢 کد: <code>#{task_id}</code>\n"
+                        "🗑 <b>فایل روی سرور پیدا نشد</b>\n\n"
+                        f"🔢 کد: <code>#{db.fa_num(task_id)}</code>\n"
                         "لطفاً دوباره فایل را بفرستید."
                     ),
                     reply_markup=_empty_inline_markup(),
@@ -626,7 +650,6 @@ def process_task(task: Dict[str, Any]) -> None:
             return
 
         file_size = source_path.stat().st_size
-        # Re-verify split plan safely
         if slice_bytes <= 0 and file_size > db.AUTO_SPLIT_THRESHOLD_BYTES:
             slice_bytes = db.MAX_SPLIT_PART_BYTES - db.ZIP_WRAPPER_OVERHEAD_BYTES
         if slice_bytes > 0 and file_size > slice_bytes:
@@ -638,7 +661,6 @@ def process_task(task: Dict[str, Any]) -> None:
         parts_state = db.parse_parts_state(
             json.dumps(parts_state), total_parts, int(task.get("uploaded_parts") or 0)
         )
-        # Reset any previously failed markers to pending when starting this run
         for k, v in parts_state.items():
             if v == "failed":
                 parts_state[k] = "pending"
@@ -646,22 +668,30 @@ def process_task(task: Dict[str, Any]) -> None:
         stem = Path(display_name).stem
         done_cnt, _, _ = db.count_parts_state(parts_state, total_parts)
         print(
-            f"[Task #{task_id}] Start upload | size={db.format_size(file_size)} | "
-            f"parts={total_parts} | already_done={done_cnt}",
+            f"[Task #{task_id}] Starting upload loop | file={display_name} | size={db.format_size(file_size)} | "
+            f"total_parts={total_parts} | slice_bytes={slice_bytes} | already_done={done_cnt}",
             flush=True,
         )
 
-        # Upload every non-done part in order
+        uploaded_this_run = 0
         for part_idx in range(1, total_parts + 1):
             if parts_state.get(str(part_idx)) == "done":
+                print(f"[Task #{task_id}] Skipping already-uploaded part {part_idx}/{total_parts}", flush=True)
                 continue
             if _shutdown:
                 raise _WorkerShutdown()
             if db.is_cancel_requested(task_id):
                 raise _UploadCancelled()
 
+            # Short cooldown between consecutive parts to prevent Rubika throttling
+            if uploaded_this_run > 0:
+                print(
+                    f"[Task #{task_id}] Waiting {INTER_PART_DELAY_SEC}s before part {part_idx}/{total_parts}...",
+                    flush=True,
+                )
+                _sleep_cancellable(task_id, INTER_PART_DELAY_SEC)
+
             active_part = part_idx
-            done_cnt, _, _ = db.count_parts_state(parts_state, total_parts)
             db.update_task_parts_state(task_id, parts_state, total_parts, part_idx, total_ul_duration)
 
             temp_part_zip: Optional[Path] = None
@@ -673,10 +703,10 @@ def process_task(task: Dict[str, Any]) -> None:
                     part_caption = base_caption
                 else:
                     part_display_name = f"{stem}_part{part_idx}of{total_parts}.zip"
-                    inner_name = f"{stem}.zip.{part_idx:03d}"
+                    inner_name = f"{display_name}.{part_idx:03d}"
                     temp_part_zip = PARTS_DIR / part_display_name
                     part_size = _build_part_zip(
-                        source_zip=source_path,
+                        source_path=source_path,
                         part_zip_path=temp_part_zip,
                         inner_member_name=inner_name,
                         part_index=part_idx,
@@ -684,10 +714,14 @@ def process_task(task: Dict[str, Any]) -> None:
                         total_size=file_size,
                     )
                     upload_path = temp_part_zip
-                    cap_head = f"پارت {part_idx} از {total_parts} ({db.format_size(part_size)})"
+                    cap_head = (
+                        f"پارت {db.fa_num(part_idx)} از {db.fa_num(total_parts)} "
+                        f"({db.format_size(part_size)})"
+                    )
                     part_caption = f"{cap_head}\n{base_caption}" if (part_idx == 1 and base_caption) else cap_head
                     print(
-                        f"[Task #{task_id}] Built {part_display_name} ({db.format_size(part_size)})",
+                        f"[Task #{task_id}] Built part {part_idx}/{total_parts}: "
+                        f"{part_display_name} ({db.format_size(part_size)})",
                         flush=True,
                     )
 
@@ -697,7 +731,7 @@ def process_task(task: Dict[str, Any]) -> None:
                         status_msg_id,
                         _format_upload_text(
                             task_id, part_display_name, part_idx, total_parts,
-                            part_size, file_size, done_cnt, 0.0,
+                            part_size, file_size, parts_state, 0.0,
                         ),
                         reply_markup=_inline_cancel_markup(task_id),
                     )
@@ -714,40 +748,43 @@ def process_task(task: Dict[str, Any]) -> None:
                     total_parts=total_parts,
                     part_size=part_size,
                     total_size=file_size,
-                    done_cnt=done_cnt,
+                    parts_state=parts_state,
                 )
 
                 total_ul_duration += part_seconds
                 parts_state[str(part_idx)] = "done"
+                uploaded_this_run += 1
                 db.update_task_parts_state(task_id, parts_state, total_parts, part_idx, total_ul_duration)
                 print(
-                    f"[Task #{task_id}] Part {part_idx}/{total_parts} uploaded in {part_seconds:.1f}s",
+                    f"[Task #{task_id}] Part {part_idx}/{total_parts} uploaded OK in {part_seconds:.1f}s "
+                    f"(moving to next part)",
                     flush=True,
                 )
             finally:
                 if temp_part_zip is not None:
                     _remove_file_quiet(temp_part_zip)
 
-        # All parts succeeded
+        # All parts finished
         db.mark_task_done(task_id, total_ul_duration, total_parts, parts_state)
         _remove_file_quiet(source_path)
         avg_spd = file_size / total_ul_duration if total_ul_duration > 0 else 0.0
         print(
-            f"[Task #{task_id}] Done in {total_ul_duration:.1f}s ({db.format_speed(avg_spd)}, parts={total_parts})",
+            f"[Task #{task_id}] Completed all {total_parts} part(s) in {total_ul_duration:.1f}s "
+            f"({db.format_speed(avg_spd)})",
             flush=True,
         )
 
         if chat_id and status_msg_id:
-            parts_line = f"\n🧩 تعداد پارت: {total_parts}" if total_parts > 1 else ""
+            parts_line = f"\n🧩 تعداد پارت: {db.fa_num(total_parts)}" if total_parts > 1 else ""
             _tg_api_edit(
                 chat_id,
                 status_msg_id,
                 (
                     "✅ <b>آپلود کامل شد</b>\n\n"
-                    f"🔢 کد: <code>#{task_id}</code>\n"
+                    f"🔢 کد: <code>#{db.fa_num(task_id)}</code>\n"
                     f"📄 فایل: <code>{db.escape_html(display_name)}</code>\n"
                     f"📏 حجم: {db.format_size(file_size)}{parts_line}\n"
-                    f"⏱ زمان آپلود: {db.format_duration(total_ul_duration)}\n"
+                    f"⏱ زمان آپلود: {db.format_duration_fa(total_ul_duration)}\n"
                     f"⚡ سرعت میانگین: {db.format_speed(avg_spd)}"
                 ),
                 reply_markup=_empty_inline_markup(),
@@ -767,7 +804,7 @@ def process_task(task: Dict[str, Any]) -> None:
                 status_msg_id,
                 (
                     "🛑 <b>آپلود لغو شد و فایل پاک شد</b>\n\n"
-                    f"🔢 کد: <code>#{task_id}</code>\n"
+                    f"🔢 کد: <code>#{db.fa_num(task_id)}</code>\n"
                     f"📄 فایل: <code>{db.escape_html(display_name)}</code>"
                 ),
                 reply_markup=_empty_inline_markup(),
@@ -783,10 +820,7 @@ def process_task(task: Dict[str, Any]) -> None:
                 _tg_api_edit(
                     chat_id,
                     status_msg_id,
-                    (
-                        "🛑 <b>آپلود لغو شد و فایل پاک شد</b>\n\n"
-                        f"🔢 کد: <code>#{task_id}</code>"
-                    ),
+                    f"🛑 <b>آپلود لغو شد و فایل پاک شد</b>\n\n🔢 کد: <code>#{db.fa_num(task_id)}</code>",
                     reply_markup=_empty_inline_markup(),
                     important=True,
                 )
@@ -795,19 +829,20 @@ def process_task(task: Dict[str, Any]) -> None:
         code, reason_fa, is_retryable = _classify_error(error_str)
         failed_part = active_part or db.first_unfinished_part(parts_state, total_parts) or 1
         print(
-            f"[Task #{task_id}] Failed at part {failed_part}/{total_parts} ({code}): {error_str}",
+            f"[Task #{task_id}] FAILED at part {failed_part}/{total_parts} ({code}): {error_str}",
             flush=True,
         )
 
         if code == "session_invalid":
             _remove_session_files(user_session)
+            db.clear_user_rubika_profile(int(task["user_id"]))
             _remove_file_quiet(source_path)
             db.mark_task_failed_final(task_id, code, error_str, stage="upload")
             if chat_id and status_msg_id:
                 _tg_api_edit(
                     chat_id,
                     status_msg_id,
-                    f"🔐 <b>آپلود متوقف شد</b>\n\n🔢 کد: <code>#{task_id}</code>\n{reason_fa}",
+                    f"🔐 <b>آپلود متوقف شد</b>\n\n🔢 کد: <code>#{db.fa_num(task_id)}</code>\n{reason_fa}",
                     reply_markup=_empty_inline_markup(),
                     important=True,
                 )
@@ -818,12 +853,11 @@ def process_task(task: Dict[str, Any]) -> None:
                 _tg_api_edit(
                     chat_id,
                     status_msg_id,
-                    f"❌ <b>آپلود انجام نشد</b>\n\n🔢 کد: <code>#{task_id}</code>\n{reason_fa}",
+                    f"❌ <b>آپلود انجام نشد</b>\n\n🔢 کد: <code>#{db.fa_num(task_id)}</code>\n{reason_fa}",
                     reply_markup=_empty_inline_markup(),
                     important=True,
                 )
         else:
-            # Mark only this part as failed; keep done and pending parts intact!
             parts_state[str(failed_part)] = "failed"
             done_cnt, failed_cnt, pending_cnt = db.count_parts_state(parts_state, total_parts)
             db.mark_task_failed_retryable(
@@ -838,15 +872,16 @@ def process_task(task: Dict[str, Any]) -> None:
 
             icon = "⏱" if code == "timeout" else "⚠️"
             title = (
-                f"آپلود پارت {failed_part} از {total_parts} انجام نشد"
+                f"آپلود پارت {db.fa_num(failed_part)} از {db.fa_num(total_parts)} انجام نشد"
                 if total_parts > 1
                 else "آپلود فایل انجام نشد"
             )
             parts_summary = ""
             if total_parts > 1:
                 parts_summary = (
-                    f"\n✅ موفق: {done_cnt} | ❌ ناموفق: {failed_cnt} | ⏳ مانده: {pending_cnt}\n"
-                    f"بقیه‌ی پارت‌ها نگه داشته شدند؛ با تلاش مجدد از پارت {failed_part} ادامه می‌یابد."
+                    f"\n\n📊 {db.format_parts_strip(parts_state, total_parts)}\n"
+                    f"✅ موفق: {db.fa_num(done_cnt)} | ❌ ناموفق: {db.fa_num(failed_cnt)} | ⏳ مانده: {db.fa_num(pending_cnt)}\n"
+                    f"بقیه‌ی پارت‌ها نگه داشته شدند و پس از آپلود پارت {db.fa_num(failed_part)}، ادامه‌ی پارت‌ها خودکار ارسال می‌شود."
                 )
 
             if chat_id and status_msg_id:
@@ -855,7 +890,7 @@ def process_task(task: Dict[str, Any]) -> None:
                     status_msg_id,
                     (
                         f"{icon} <b>{title}</b>\n\n"
-                        f"🔢 کد: <code>#{task_id}</code>\n"
+                        f"🔢 کد: <code>#{db.fa_num(task_id)}</code>\n"
                         f"📄 فایل: <code>{db.escape_html(display_name)}</code>\n"
                         f"{reason_fa}{parts_summary}"
                     ),
@@ -868,7 +903,7 @@ def process_task(task: Dict[str, Any]) -> None:
                 ADMIN_USER_ID,
                 (
                     "⚠️ <b>خطای آپلود</b>\n"
-                    f"کد: <code>#{task_id}</code> | پارت: <code>{failed_part}/{total_parts}</code>\n"
+                    f"کد: <code>#{db.fa_num(task_id)}</code> | پارت: {db.fa_num(failed_part)}/{db.fa_num(total_parts)}\n"
                     f"نوع: <code>{db.escape_html(code)}</code>\n"
                     f"فایل: <code>{db.escape_html(display_name)}</code>\n"
                     f"جزئیات: <code>{db.escape_html(error_str[:500])}</code>"
@@ -908,14 +943,14 @@ def worker_loop() -> None:
                 int(t["status_msg_id"]),
                 (
                     "❌ <b>آپلود به دلیل ری‌استارت سرویس متوقف شد</b>\n\n"
-                    f"🔢 کد: <code>#{t['id']}</code>\n"
+                    f"🔢 کد: <code>#{db.fa_num(t['id'])}</code>\n"
                     "فایل موقت پیدا نشد. لطفاً دوباره بفرستید."
                 ),
                 reply_markup=_empty_inline_markup(),
                 important=True,
             )
 
-    print("[Worker] Rubika worker ready (SQLite FIFO, ZIP parts, 60s timeout).", flush=True)
+    print("[Worker] Rubika worker ready (FIFO, sequential parts, 60s timeout, pause-aware).", flush=True)
     try:
         while not _shutdown:
             task = db.claim_next_upload()
