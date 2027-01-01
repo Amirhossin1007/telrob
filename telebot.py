@@ -2937,6 +2937,9 @@ async def start_handler(event: events.NewMessage.Event):
     try:
         db.touch_user(user_id)
         await _abort_login_if_active(user_id)
+        edit_state.pop(user_id, None)
+        admin_input_state.pop(user_id, None)
+        broadcast_state.pop(user_id, None)
 
         if not is_admin_user(user_id) and db.is_user_banned(user_id):
             await bot_api_send(event.chat_id, "🚫 دسترسی شما به این ربات مسدود شده است.")
@@ -2994,13 +2997,19 @@ async def unknown_command_handler(event: events.NewMessage.Event):
             await _abort_login_if_active(user_id)
             await show_admin_panel(event.chat_id)
             return
-        if cmd == "/cancel" and user_id in login_state:
-            await _abort_login_if_active(user_id)
-            await bot_api_send(
-                event.chat_id,
-                "🛑 ورود به اکانت لغو شد.",
-                reply_markup=get_main_keyboard(is_admin_user(user_id)),
-            )
+        if cmd == "/cancel" and (user_id in login_state or user_id in edit_state or user_id in admin_input_state):
+            if user_id in login_state:
+                await _abort_login_if_active(user_id)
+                await bot_api_send(
+                    event.chat_id,
+                    "🛑 ورود به اکانت لغو شد.",
+                    reply_markup=get_main_keyboard(is_admin_user(user_id)),
+                )
+                return
+            edit_state.pop(user_id, None)
+            admin_input_state.pop(user_id, None)
+            broadcast_state.pop(user_id, None)
+            await bot_api_send(event.chat_id, "🛑 عملیات لغو شد.")
             return
         await bot_api_send(
             event.chat_id,
@@ -3092,6 +3101,22 @@ async def media_handler(event: events.NewMessage.Event):
     missing_ch = await check_force_join_missing(user_id)
     if missing_ch:
         await send_force_join_prompt(event.chat_id, missing_ch)
+        return
+
+    if user_id in edit_state:
+        await bot_api_send(
+            event.chat_id,
+            "ℹ️ الان منتظر متن برای تغییر نام یا کپشن فایل قبلی هستم. متن را بفرستید یا «انصراف» بزنید.",
+            reply_to_message_id=event.message.id,
+        )
+        return
+
+    if is_admin_user(user_id) and user_id in admin_input_state and admin_input_state[user_id].get("mode") != "broadcast_msg":
+        await bot_api_send(
+            event.chat_id,
+            "ℹ️ الان منتظر ورودی متنی مرحله‌ی فعال هستم. مقدار را بفرستید یا «انصراف» بزنید.",
+            reply_to_message_id=event.message.id,
+        )
         return
 
     if user_id in login_state:
