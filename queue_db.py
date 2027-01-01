@@ -1736,20 +1736,24 @@ def get_user_tasks_page(
     page = max(int(page), 0)
     page_size = max(int(page_size), 1)
     offset = page * page_size
+    placeholders = ",".join("?" for _ in SLOT_STATUSES)
     with _ro() as conn:
         total = int(
             conn.execute("SELECT COUNT(*) FROM tasks WHERE user_id = ?", (int(user_id),)).fetchone()[0]
         )
         rows = conn.execute(
-            """
+            f"""
             SELECT id, file_name, stored_name, original_size, file_size,
-                   status, total_parts, uploaded_parts, created_at, finished_at
+                   status, total_parts, uploaded_parts, ul_duration,
+                   zip_enabled, created_at, finished_at
             FROM tasks
             WHERE user_id = ?
-            ORDER BY id DESC
+            ORDER BY
+                CASE WHEN status IN ({placeholders}) THEN 0 ELSE 1 END ASC,
+                id DESC
             LIMIT ? OFFSET ?
             """,
-            (int(user_id), page_size, offset),
+            (int(user_id), *SLOT_STATUSES, page_size, offset),
         ).fetchall()
     return [dict(r) for r in rows], total
 

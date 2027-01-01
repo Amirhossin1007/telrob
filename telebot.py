@@ -1462,57 +1462,37 @@ def _format_my_file_view(
 ):
     rows = []
     lines = ["📁 <b>فایل‌های من</b>", ""]
-    if task:
-        tid = task["id"]
-        nm = task.get("stored_name") or task.get("file_name") or "file"
-        st = task["status"]
-        st_fa = _status_label_fa(st, task.get("queue_pos", 0), task.get("total_queued", 0))
-        total_parts = max(int(task.get("total_parts") or 1), 1)
-        active_p = int(task.get("current_part") or 0) if st == "uploading" else 0
-        p_state = db.parse_parts_state(task.get("parts_state_json"), total_parts, int(task.get("uploaded_parts") or 0))
-        done_cnt, failed_cnt, pending_cnt = db.count_parts_state(p_state, total_parts)
-
-        lines.extend([
-            "<b>فایل فعال:</b>",
-            f"▫️ کد: <code>#{tid}</code>",
-            f"▫️ فایل: <code>{db.escape_html(nm)}</code>",
-            f"▫️ حجم: {db.format_size(task.get('file_size', 0))}",
-            f"▫️ وضعیت: {st_fa}",
-        ])
-        if st == "queued" and db.are_uploads_paused():
-            lines.append("▫️ صف آپلود موقتاً متوقف است.")
-        if total_parts > 1:
-            lines.extend([
-                f"▫️ پارت‌ها: {db.format_parts_strip(p_state, total_parts, active_part=active_p)}",
-                f"موفق: {db.fa_num(done_cnt)} | ناموفق: {db.fa_num(failed_cnt)} | مانده: {db.fa_num(pending_cnt)}",
-            ])
-
-        if task.get("cancel_requested") and st in ("downloading", "uploading"):
-            lines.append("▫️ در حال توقف...")
-        elif st == "failed_upload":
-            next_part = db.first_unfinished_part(p_state, total_parts) or 1
-            retry_label = f"🔁 تلاش مجدد پارت {db.fa_num(next_part)}" if total_parts > 1 else "🔁 تلاش مجدد"
-            rows.append([
-                {"text": retry_label, "callback_data": f"retry_task:{tid}", "style": "success"},
-                {"text": "🗑 حذف فایل", "callback_data": f"delete_task:{tid}", "style": "danger"},
-            ])
-        else:
-            rows.append([{"text": "🛑 لغو و حذف فایل", "callback_data": f"cancel_task:{tid}", "style": "danger"}])
-    else:
+    if not history:
         c = db.get_queue_counts()
-        lines.append("الان فایل فعالی روی سرور ندارید.")
+        lines.append("هنوز فایلی ارسال نکرده‌اید.")
         lines.append(f"▫️ در صف کل سیستم: {db.fa_num(c['queued'] + c['uploading'])}")
         if has_session is False:
             lines.append("▫️ اکانت روبیکا متصل نیست؛ از «👤 مدیریت اکانت» وارد شوید.")
-
-    if history:
+    else:
         total_pages = max((total_tasks + page_size - 1) // page_size, 1)
-        lines.extend(["", f"<b>تاریخچه ({db.fa_num(total_tasks)} مورد — صفحه {db.fa_num(page + 1)} از {db.fa_num(total_pages)}):</b>"])
+        if not task:
+            c = db.get_queue_counts()
+            lines.append(f"فایل فعالی ندارید · در صف سیستم: {db.fa_num(c['queued'] + c['uploading'])}")
+        else:
+            lines.append("فایل فعال در بالای لیست (آبی) قرار دارد.")
+        lines.append(f"صفحه {db.fa_num(page + 1)} از {db.fa_num(total_pages)} ({db.fa_num(total_tasks)} فایل)")
+        lines.append("\nبرای مشاهده‌ی جزئیات روی هر فایل بزنید:")
+
         for h in history:
-            icon = _short_status_icon(h["status"])
-            h_name = (h.get("file_name") or "file")[:28]
+            tid = int(h["id"])
+            st = h["status"]
+            icon = _short_status_icon(st)
+            h_name = (h.get("file_name") or "file").strip()
+            short_name = (h_name[:22] + "…") if len(h_name) > 23 else h_name
             h_sz = db.format_size(h.get("file_size") or 0)
-            lines.append(f"{icon} <code>#{h['id']}</code> | {db.escape_html(h_name)} ({h_sz})")
+            btn: Dict[str, Any] = {
+                "text": f"{icon} #{tid} · {short_name} ({h_sz})",
+                "callback_data": f"my_task:{tid}:{page}",
+            }
+            if st in db.SLOT_STATUSES:
+                btn["style"] = "primary"
+            rows.append([btn])
+
         if total_pages > 1:
             nav = []
             if page > 0:
@@ -1527,6 +1507,79 @@ def _format_my_file_view(
         {"text": "↩️ بازگشت", "callback_data": "nav_home"},
     ])
     return "\n".join(lines), _make_inline(rows)
+
+
+async def show_my_task_detail(
+    chat_id: int,
+    user_id: int,
+    task_id: int,
+    back_page: int = 0,
+    edit_msg_id: Optional[int] = None,
+) -> None:
+    t = db.get_task(task_id)
+    if not t or (not is_admin_user(user_id) and int(t["user_id"]) != int(user_id)):
+        text = "⚠️ این فایل پیدا نشد."
+        markup = _make_inline([[{"text": "↩️ بازگشت", "callback_data": f"myfiles_page:{back_page}"}]])
+        if edit_msg_id:
+            await bot_api_edit(chat_id, edit_msg_id, text, reply_markup=markup)
+        else:
+            await bot_api_send(chat_id, text, reply_markup=markup)
+        return
+
+    st = t["status"]
+    nm = t.get("stored_name") or t.get("file_name") or "file"
+    st_fa = _status_label_fa(st, t.get("queue_pos", 0), t.get("total_queued", 0))
+    total_parts = max(int(t.get("total_parts") or 1), 1)
+    file_size = int(t.get("file_size") or 0)
+    orig_size = int(t.get("original_size") or 0)
+    zip_on = bool(t.get("zip_enabled"))
+    size_line = db.format_size_with_compression(file_size, orig_size, zip_on)
+    active_p = int(t.get("current_part") or 0) if st == "uploading" else 0
+    p_state = db.parse_parts_state(t.get("parts_state_json"), total_parts, int(t.get("uploaded_parts") or 0))
+    done_cnt, failed_cnt, pending_cnt = db.count_parts_state(p_state, total_parts)
+
+    lines = [
+        f"📄 <b>جزئیات فایل #{task_id}</b>",
+        "",
+        f"▫️ نام: <code>{db.escape_html(nm)}</code>",
+        f"▫️ حجم: {size_line}",
+        f"▫️ وضعیت: {st_fa}",
+    ]
+    if total_parts > 1:
+        lines.extend([
+            f"▫️ پارت‌ها: {db.format_parts_strip(p_state, total_parts, active_part=active_p)}",
+            f"موفق: {db.fa_num(done_cnt)} | ناموفق: {db.fa_num(failed_cnt)} | مانده: {db.fa_num(pending_cnt)}",
+        ])
+    ul_dur = float(t.get("ul_duration") or 0.0)
+    if st == "done" and ul_dur > 0:
+        lines.append(f"▫️ زمان آپلود: {db.format_duration_fa(ul_dur)}")
+        lines.append(f"▫️ سرعت میانگین: {db.format_speed(file_size / ul_dur)}")
+    if t.get("error_code") and st in ("failed_upload", "failed_final"):
+        lines.append(f"▫️ کد خطا: <code>{db.escape_html(t['error_code'])}</code>")
+    if t.get("created_at"):
+        lines.append(f"▫️ ثبت‌شده: {db.format_relative_fa(t.get('created_at'))}")
+
+    rows = []
+    if st == "failed_upload":
+        next_part = db.first_unfinished_part(p_state, total_parts) or 1
+        retry_label = f"🔁 تلاش مجدد پارت {db.fa_num(next_part)}" if total_parts > 1 else "🔁 تلاش مجدد"
+        rows.append([
+            {"text": retry_label, "callback_data": f"retry_task:{task_id}", "style": "success"},
+            {"text": "🗑 حذف فایل", "callback_data": f"delete_task:{task_id}", "style": "danger"},
+        ])
+    elif st in db.SLOT_STATUSES and not t.get("cancel_requested"):
+        rows.append([{"text": "🛑 لغو و حذف فایل", "callback_data": f"cancel_task:{task_id}", "style": "danger"}])
+
+    rows.append([
+        {"text": "🔄 به‌روزرسانی", "callback_data": f"my_task:{task_id}:{back_page}"},
+        {"text": "↩️ بازگشت", "callback_data": f"myfiles_page:{back_page}"},
+    ])
+    text = "\n".join(lines)
+    markup = _make_inline(rows)
+    if edit_msg_id:
+        await bot_api_edit(chat_id, edit_msg_id, text, reply_markup=markup)
+    else:
+        await bot_api_send(chat_id, text, reply_markup=markup)
 
 
 async def show_my_files(chat_id: int, user_id: int, edit_msg_id: Optional[int] = None, page: int = 0) -> None:
@@ -4331,6 +4384,18 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
                 page = 0
         await _ans("به‌روز شد")
         await show_my_files(event.chat_id, user_id, edit_msg_id=message.id, page=page)
+        return
+
+    if data.startswith("my_task:"):
+        parts = data.split(":")
+        try:
+            task_id = int(parts[1])
+            back_page = int(parts[2]) if len(parts) > 2 else 0
+        except Exception:
+            await _ans("خطا", alert=True)
+            return
+        await _ans()
+        await show_my_task_detail(event.chat_id, user_id, task_id, back_page=back_page, edit_msg_id=message.id)
         return
 
     if data == "adm_toggle_zip":
