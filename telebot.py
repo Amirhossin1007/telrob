@@ -1244,7 +1244,7 @@ async def show_admin_stats(chat_id: int) -> None:
     finished = s["done"] + s["failed"]
     if finished > 0:
         rate_str = f"{(s['done'] / finished * 100):.1f}"
-        rate = f"{db.fa_num(rate_str)}٪"
+        rate = f"{rate_str}%"
     else:
         rate = "ندارد"
     avg_spd = db.format_speed(s["avg_ul_speed"]) if s["avg_ul_speed"] > 0 else "ندارد"
@@ -1548,7 +1548,7 @@ async def progress_display_task(
             "📥 <b>در حال دانلود از تلگرام</b>\n\n"
             f"▫️ کد: <code>#{task_id}</code>\n"
             f"▫️ فایل: <code>{db.escape_html(display_name)}</code>\n"
-            f"▫️ حجم: <i>{db.format_size(current)}</i> از <i>{db.format_size(total)}</i> ({db.fa_num(pct_str)}٪)\n\n"
+            f"▫️ حجم: <i>{db.format_size(current)}</i> از <i>{db.format_size(total)}</i> ({pct_str}%)\n\n"
             f"▫️ سرعت: <i>{speed_str}</i>\n"
             f"▫️ باقی‌مانده: {time_str}\n"
             f"<code>{format_progress_bar(percent)}</code>"
