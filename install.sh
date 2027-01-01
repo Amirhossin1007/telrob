@@ -1,25 +1,25 @@
 #!/usr/bin/env bash
-# telrob — install, update, reinstall, manage and remove the Telegram-to-Rubika bot
+# tg2rb — install, update, reinstall, manage and remove the Telegram-to-Rubika bot
 #
 # First install (only this file is downloaded; the rest of the project is cloned automatically):
-#   sudo curl -fsSL https://raw.githubusercontent.com/Amirhossin1007/telrob/main/install.sh -o /root/install.sh && sudo bash /root/install.sh install
+#   sudo curl -fsSL https://raw.githubusercontent.com/Amirhossin1007/tg2rb/main/install.sh -o /root/install.sh && sudo bash /root/install.sh install
 #
 # After install:
-#   telrob                menu
-#   telrob <number>       run the menu item with that number
-#   telrob install | update | reinstall | uninstall
-#   telrob start|stop|restart [bot|worker|all]
-#   telrob status | logs | config
+#   tg2rb                menu
+#   tg2rb <number>       run the menu item with that number
+#   tg2rb install | update | reinstall | uninstall
+#   tg2rb start|stop|restart [bot|worker|all]
+#   tg2rb status | logs | config
 
 set -o pipefail
 
-REPO_URL="${TELROB_REPO:-https://github.com/Amirhossin1007/telrob.git}"
-APP_DIR="${TELROB_DIR:-/opt/telegram-to-rubika}"
+REPO_URL="${TG2RB_REPO:-https://github.com/Amirhossin1007/tg2rb.git}"
+APP_DIR="${TG2RB_DIR:-/opt/tg2rb}"
 # services run as root
 APP_USER="root"
 VENV_DIR="$APP_DIR/venv"
 ENV_FILE="$APP_DIR/.env"
-BIN_CMD="${TELROB_BIN:-/usr/local/bin/telrob}"
+BIN_CMD="${TG2RB_BIN:-/usr/local/bin/tg2rb}"
 BOT_SERVICE="telegram-bot"
 WORKER_SERVICE="rubika-worker"
 BOT_UNIT="/etc/systemd/system/${BOT_SERVICE}.service"
@@ -55,7 +55,7 @@ is_installed() {
 
 need_installed() {
   is_installed && return 0
-  err "telrob is not installed. Run: telrob install"
+  err "tg2rb is not installed. Run: tg2rb install"
   return 1
 }
 
@@ -141,7 +141,7 @@ ensure_repo() {
 }
 
 link_command() {
-  install -m 755 "$APP_DIR/install.sh" "$BIN_CMD" && ok "telrob command installed at $BIN_CMD (available from anywhere)"
+  install -m 755 "$APP_DIR/install.sh" "$BIN_CMD" && ok "tg2rb command installed at $BIN_CMD (available from anywhere)"
 }
 
 pick_services() {
@@ -320,7 +320,7 @@ do_install() {
   link_command
   sleep 3
   show_active
-  ok "Install complete. From now on just run: telrob"
+  ok "Install complete. From now on just run: tg2rb"
 }
 
 do_reinstall() {
@@ -352,7 +352,7 @@ finish_update() {
 }
 
 do_update() {
-  [[ -d "$APP_DIR/.git" ]] || { err "Project not found. Install first: telrob install"; return 1; }
+  [[ -d "$APP_DIR/.git" ]] || { err "Project not found. Install first: tg2rb install"; return 1; }
   need_installed || return 1
   check_app_files || return 1
 
@@ -367,7 +367,7 @@ do_update() {
   ok "Code updated"
   after="$(md5sum "$APP_DIR/install.sh" | cut -d' ' -f1)"
   if [[ "$before" != "$after" ]]; then
-    info "telrob itself was updated; continuing with the new version..."
+    info "tg2rb itself was updated; continuing with the new version..."
     exec bash "$APP_DIR/install.sh" _finish_update
   fi
   finish_update
@@ -381,14 +381,14 @@ svc_action() {
     sleep 2
     show_active
   else
-    err "$act failed. Check: telrob logs"
+    err "$act failed. Check: tg2rb logs"
     return 1
   fi
 }
 
 do_status() {
   if ! is_installed; then
-    warn "telrob is not installed."
+    warn "tg2rb is not installed."
     return 0
   fi
   echo
@@ -430,7 +430,7 @@ do_config() {
 }
 
 do_uninstall() {
-  warn "This removes the bot services and the telrob command. The bot will stop."
+  warn "This removes the bot services and the tg2rb command. The bot will stop."
   read -rp "Type YES to continue: " a
   if [[ "$a" != "YES" ]]; then
     info "Cancelled."
@@ -443,7 +443,7 @@ do_uninstall() {
   systemctl daemon-reload
   systemctl reset-failed 2>/dev/null
   rm -f "$BIN_CMD"
-  ok "Services and the telrob command were removed."
+  ok "Services and the tg2rb command were removed."
 
   echo
   warn "The project folder ($APP_DIR) holds the code, .env, user Rubika sessions, queue.db and downloaded files."
@@ -457,25 +457,25 @@ do_uninstall() {
     fi
     info "Project folder kept."
   fi
-  info "To install again: telrob install (or use the curl command)"
+  info "To install again: tg2rb install (or use the curl command)"
 }
 
 usage() {
   cat << USAGE_END
-Usage: telrob
+Usage: tg2rb
 
-  telrob                     interactive menu
-  telrob <number>            run the menu item with that number (e.g. telrob 7 = status)
-  telrob install             install (clone project + full setup)
-  telrob update              update from GitHub and Python packages
-  telrob reinstall           rebuild the virtualenv and services (settings and sessions kept)
-  telrob uninstall           remove the services and the telrob command
-  telrob start   [bot|worker|all]
-  telrob stop    [bot|worker|all]
-  telrob restart [bot|worker|all]
-  telrob status
-  telrob logs
-  telrob config              edit settings (.env)
+  tg2rb                     interactive menu
+  tg2rb <number>            run the menu item with that number (e.g. tg2rb 7 = status)
+  tg2rb install             install (clone project + full setup)
+  tg2rb update              update from GitHub and Python packages
+  tg2rb reinstall           rebuild the virtualenv and services (settings and sessions kept)
+  tg2rb uninstall           remove the services and the tg2rb command
+  tg2rb start   [bot|worker|all]
+  tg2rb stop    [bot|worker|all]
+  tg2rb restart [bot|worker|all]
+  tg2rb status
+  tg2rb logs
+  tg2rb config              edit settings (.env)
 
 Menu numbers:
   1) install    2) update    3) start     4) stop     5) restart
@@ -524,7 +524,7 @@ menu() {
   while true; do
     clear 2>/dev/null || true
     echo -e "${CYAN}┌──────────────────────────────────────────────────────┐${NC}"
-    echo -e "${CYAN}│${NC}  ${BOLD}telrob${NC}  ${DIM}•${NC}  Telegram → Rubika Relay Manager            ${CYAN}│${NC}"
+    echo -e "${CYAN}│${NC}  ${BOLD}tg2rb${NC}  ${DIM}•${NC}  Telegram → Rubika Relay Manager            ${CYAN}│${NC}"
     echo -e "${CYAN}├──────────────────────────────────────────────────────┤${NC}"
     if is_installed; then
       echo -e "${CYAN}│${NC}  Bot:    $(badge_for_svc "$BOT_SERVICE")    Worker: $(badge_for_svc "$WORKER_SERVICE")"
@@ -536,22 +536,22 @@ menu() {
     echo -e "${CYAN}└──────────────────────────────────────────────────────┘${NC}"
     echo
     echo -e "  ${BOLD}Setup${NC}"
-    echo -e "   ${GREEN}1)${NC} Install          ${DIM}telrob install${NC}"
-    echo -e "   ${GREEN}2)${NC} Update           ${DIM}telrob update${NC}"
-    echo -e "   ${YELLOW}6)${NC} Reinstall        ${DIM}telrob reinstall${NC}"
+    echo -e "   ${GREEN}1)${NC} Install          ${DIM}tg2rb install${NC}"
+    echo -e "   ${GREEN}2)${NC} Update           ${DIM}tg2rb update${NC}"
+    echo -e "   ${YELLOW}6)${NC} Reinstall        ${DIM}tg2rb reinstall${NC}"
     echo
     echo -e "  ${BOLD}Service Control${NC}"
-    echo -e "   ${CYAN}3)${NC} Start            ${DIM}telrob start${NC}"
-    echo -e "   ${CYAN}4)${NC} Stop             ${DIM}telrob stop${NC}"
-    echo -e "   ${CYAN}5)${NC} Restart          ${DIM}telrob restart${NC}"
+    echo -e "   ${CYAN}3)${NC} Start            ${DIM}tg2rb start${NC}"
+    echo -e "   ${CYAN}4)${NC} Stop             ${DIM}tg2rb stop${NC}"
+    echo -e "   ${CYAN}5)${NC} Restart          ${DIM}tg2rb restart${NC}"
     echo
     echo -e "  ${BOLD}Monitor & Settings${NC}"
-    echo -e "   ${CYAN}7)${NC} Status           ${DIM}telrob status${NC}"
-    echo -e "   ${CYAN}8)${NC} Live Logs        ${DIM}telrob logs${NC}"
-    echo -e "   ${CYAN}9)${NC} Edit .env        ${DIM}telrob config${NC}"
+    echo -e "   ${CYAN}7)${NC} Status           ${DIM}tg2rb status${NC}"
+    echo -e "   ${CYAN}8)${NC} Live Logs        ${DIM}tg2rb logs${NC}"
+    echo -e "   ${CYAN}9)${NC} Edit .env        ${DIM}tg2rb config${NC}"
     echo
     echo -e "  ${BOLD}Danger Zone${NC}"
-    echo -e "  ${RED}10)${NC} Uninstall        ${DIM}telrob uninstall${NC}"
+    echo -e "  ${RED}10)${NC} Uninstall        ${DIM}tg2rb uninstall${NC}"
     echo -e "   ${DIM}0) Exit${NC}"
     echo
     read -rp "  Choose [0-10]: " c || exit 0
@@ -604,7 +604,7 @@ main() {
     if [[ -f "$APP_DIR/install.sh" ]]; then
       exec bash "$APP_DIR/install.sh" "$cmd" "${@:2}"
     fi
-    err "No project found in $APP_DIR. Install first: telrob install"
+    err "No project found in $APP_DIR. Install first: tg2rb install"
     exit 1
   fi
 
@@ -613,7 +613,7 @@ main() {
       if is_installed; then
         menu
       else
-        info "telrob is not installed; starting the install."
+        info "tg2rb is not installed; starting the install."
         do_install || exit 1
         menu
       fi

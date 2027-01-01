@@ -1,4 +1,4 @@
-# telrob
+# tg2rb
 
 ربات تلگرام برای انتقال فایل از تلگرام به پیام‌های ذخیره‌شده‌ی (Saved Messages) اکانت روبیکای کاربر، با صف مشترک عادلانه، سشن مستقل برای هر کاربر و پنل مدیریت.
 
@@ -36,31 +36,31 @@
 ## نصب
 
 ```bash
-sudo curl -fsSL https://raw.githubusercontent.com/Amirhossin1007/telrob/main/install.sh -o /root/install.sh && sudo bash /root/install.sh install
+sudo curl -fsSL https://raw.githubusercontent.com/Amirhossin1007/tg2rb/main/install.sh -o /root/install.sh && sudo bash /root/install.sh install
 ```
 
-پروژه در `/opt/telegram-to-rubika` کلون می‌شود، پیش‌نیازها و سرویس‌های `systemd` (`telegram-bot` و `rubika-worker`) ساخته می‌شوند و دستور `telrob` در `/usr/local/bin/telrob` قرار می‌گیرد.
+پروژه در `/opt/tg2rb` کلون می‌شود، پیش‌نیازها و سرویس‌های `systemd` (`telegram-bot` و `rubika-worker`) ساخته می‌شوند و دستور `tg2rb` در `/usr/local/bin/tg2rb` قرار می‌گیرد.
 
 پس از نصب:
 
 ```bash
-telrob
+tg2rb
 ```
 
-## دستورات `telrob`
+## دستورات `tg2rb`
 
 | دستور | کار |
 |---|---|
-| `telrob` | منوی تعاملی با وضعیت زنده‌ی سرویس‌ها، صف و دیسک |
-| `telrob <1-10>` | اجرای مستقیم گزینه‌ی همان شماره |
-| `telrob install` | نصب کامل |
-| `telrob update` | آپدیت از گیت‌هاب، نصب پکیج‌ها و راه‌اندازی مجدد سرویس‌ها |
-| `telrob start\|stop\|restart [bot\|worker\|all]` | کنترل سرویس‌ها |
-| `telrob reinstall` | ساخت دوباره‌ی `venv` و سرویس‌ها (با حفظ `.env`، دیتابیس و سشن‌ها) |
-| `telrob status` | وضعیت سرویس‌ها و صف |
-| `telrob logs` | لاگ زنده‌ی هر دو سرویس |
-| `telrob config` | ویرایش `.env` و اعمال تنظیمات |
-| `telrob uninstall` | حذف سرویس‌ها، دستور `telrob` و در صورت تأیید پوشه‌ی پروژه |
+| `tg2rb` | منوی تعاملی با وضعیت زنده‌ی سرویس‌ها، صف و دیسک |
+| `tg2rb <1-10>` | اجرای مستقیم گزینه‌ی همان شماره |
+| `tg2rb install` | نصب کامل |
+| `tg2rb update` | آپدیت از گیت‌هاب، نصب پکیج‌ها و راه‌اندازی مجدد سرویس‌ها |
+| `tg2rb start\|stop\|restart [bot\|worker\|all]` | کنترل سرویس‌ها |
+| `tg2rb reinstall` | ساخت دوباره‌ی `venv` و سرویس‌ها (با حفظ `.env`، دیتابیس و سشن‌ها) |
+| `tg2rb status` | وضعیت سرویس‌ها و صف |
+| `tg2rb logs` | لاگ زنده‌ی هر دو سرویس |
+| `tg2rb config` | ویرایش `.env` و اعمال تنظیمات |
+| `tg2rb uninstall` | حذف سرویس‌ها، دستور `tg2rb` و در صورت تأیید پوشه‌ی پروژه |
 
 ## ساختار پروژه
 
@@ -69,7 +69,7 @@ telrob
 | `telebot.py` | ربات تلگرام، دانلود موازی، ورود روبیکا، فایل‌های من و پنل مدیریت |
 | `rub.py` | Worker آپلود روبیکا (صف عادلانه، پچ `rubpy`، رمزگذاری و مدیریت پارت‌ها) |
 | `queue_db.py` | لایه‌ی SQLite مشترک (`WAL`) برای صف، تنظیمات، ادمین‌ها، کانال‌های اجباری و آمار |
-| `install.sh` | اسکریپت نصب، آپدیت و مدیریت سرویس‌ها (`telrob`) |
+| `install.sh` | اسکریپت نصب، آپدیت و مدیریت سرویس‌ها (`tg2rb`) |
 | `requirements.txt` | وابستگی‌های پایتون (`telethon`، `cryptg`، `uvloop`، `pyzipper`، `rubpy==7.3.5` و...) |
 
 ## مجوز
