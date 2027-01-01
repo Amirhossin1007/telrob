@@ -45,8 +45,10 @@ PARTS_DIR.mkdir(parents=True, exist_ok=True)
 TG_API_BASE = f"https://api.telegram.org/bot{BOT_TOKEN}"
 COPY_BUF_SIZE = 4 * 1024 * 1024
 PART_UPLOAD_TIMEOUT_SEC = 60
-INTER_PART_DELAY_SEC = 2.0
+INTER_PART_DELAY_SEC = 5.0
 MAX_UPLOAD_RESETS = 1
+AUTO_PART_RETRIES = 1
+AUTO_RETRY_COOLDOWN_SEC = 4.0
 
 _http = requests.Session()
 _shutdown = False
@@ -325,6 +327,7 @@ def _patch_rubpy_upload(rub_client) -> None:
         upload_url = result.upload_url
         access_hash_send = result.access_hash_send
         total_parts = max((file_size + chunk - 1) // chunk, 1)
+        print(f"[Upload] request_send_file OK | file_id={file_id} | dc={dc_id} | chunks={total_parts}", flush=True)
 
         index = 0
         resets = 0
@@ -419,7 +422,7 @@ def send_file_to_rubika(file_path: str, caption: str, session_name: str) -> floa
         rub.start()
         _patch_rubpy_upload(rub)
         print(
-            f"[Upload] Sending {os.path.basename(file_path)} | size={db.format_size(file_size)} | timeout={PART_UPLOAD_TIMEOUT_SEC}s",
+            f"[Upload] rub.start OK | sending {os.path.basename(file_path)} | size={db.format_size(file_size)} | timeout={PART_UPLOAD_TIMEOUT_SEC}s",
             flush=True,
         )
         t_upload = time.time()
@@ -817,22 +820,55 @@ def process_task(task: Dict[str, Any]) -> None:
                         reply_markup=_inline_cancel_markup(task_id),
                     )
 
-                part_seconds = _send_one_part_with_timeout(
-                    task_id=task_id,
-                    upload_path=str(upload_path),
-                    caption=part_caption,
-                    session_name=user_session,
-                    chat_id=chat_id,
-                    status_msg_id=status_msg_id,
-                    display_name=part_display_name,
-                    part_index=part_idx,
-                    total_parts=total_parts,
-                    part_size=part_size,
-                    total_size=file_size,
-                    parts_state=parts_state,
-                    original_size=original_size,
-                    zip_enabled=zip_enabled_flag,
-                )
+                part_seconds = 0.0
+                for part_attempt in range(AUTO_PART_RETRIES + 1):
+                    try:
+                        part_seconds = _send_one_part_with_timeout(
+                            task_id=task_id,
+                            upload_path=str(upload_path),
+                            caption=part_caption,
+                            session_name=user_session,
+                            chat_id=chat_id,
+                            status_msg_id=status_msg_id,
+                            display_name=part_display_name,
+                            part_index=part_idx,
+                            total_parts=total_parts,
+                            part_size=part_size,
+                            total_size=file_size,
+                            parts_state=parts_state,
+                            original_size=original_size,
+                            zip_enabled=zip_enabled_flag,
+                        )
+                        break
+                    except (_WorkerShutdown, _UploadCancelled):
+                        raise
+                    except Exception as part_err:
+                        err_code, _, err_retryable = _classify_error(str(part_err))
+                        if (
+                            part_attempt < AUTO_PART_RETRIES
+                            and err_retryable
+                            and err_code in ("timeout", "network_error", "server_error", "rate_limit")
+                        ):
+                            print(
+                                f"[Task #{task_id}] P{part_idx}/{total_parts} hit {err_code}; "
+                                f"auto-retrying in {AUTO_RETRY_COOLDOWN_SEC}s...",
+                                flush=True,
+                            )
+                            if chat_id and status_msg_id:
+                                _tg_api_edit(
+                                    chat_id,
+                                    status_msg_id,
+                                    (
+                                        f"🔁 <b>تلاش خودکار مجدد پارت {db.fa_num(part_idx)}</b>\n\n"
+                                        f"▫️ کد: <code>#{task_id}</code>\n"
+                                        f"▫️ فایل: <code>{db.escape_html(part_display_name)}</code>\n"
+                                        f"روبیکا مکث کرد؛ پس از {db.fa_num(int(AUTO_RETRY_COOLDOWN_SEC))} ثانیه دوباره ارسال می‌شود."
+                                    ),
+                                    reply_markup=_inline_cancel_markup(task_id),
+                                )
+                            _sleep_cancellable(task_id, AUTO_RETRY_COOLDOWN_SEC)
+                            continue
+                        raise
 
                 total_ul_duration += part_seconds
                 parts_state[str(part_idx)] = "done"
