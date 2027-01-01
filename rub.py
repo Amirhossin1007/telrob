@@ -383,6 +383,8 @@ def _patch_rubpy_upload(rub_client, timeout_sec: int = PART_UPLOAD_TIMEOUT_SEC) 
                         timeout=aiohttp.ClientTimeout(total=10),
                     ) as response:
                         upload_result = await response.json(content_type=None)
+                        if not isinstance(upload_result, dict):
+                            raise RuntimeError(f"Invalid upload JSON response: {str(upload_result)[:120]}")
                         chunk_err = None
                         break
                 except Exception as e:
@@ -430,9 +432,11 @@ def _patch_rubpy_upload(rub_client, timeout_sec: int = PART_UPLOAD_TIMEOUT_SEC) 
             index += 1
 
         if (
-            upload_result
+            isinstance(upload_result, dict)
             and upload_result.get("status") == "OK"
             and upload_result.get("status_det") == "OK"
+            and isinstance(upload_result.get("data"), dict)
+            and upload_result["data"].get("access_hash_rec")
         ):
             return Update({
                 "mime": mime,
@@ -461,7 +465,7 @@ def send_file_to_rubika(
     cap = caption.strip() if caption else None
     file_size = os.path.getsize(file_path)
 
-    rub = RubikaClient(name=session_name, timeout=25)
+    rub = RubikaClient(name=session_name, timeout=12)
     try:
         rub.start()
         _patch_rubpy_upload(rub, timeout_sec=timeout_sec)
