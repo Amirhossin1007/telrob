@@ -1643,7 +1643,7 @@ async def show_admin_users(chat_id: int, page: int = 0, edit_msg_id: Optional[in
             is_vip = bool(u.get("is_vip"))
             active_badge = " 📦" if int(u.get("active_cnt") or 0) > 0 else ""
             vip_badge = " ⭐️" if is_vip else ""
-            name = (u.get("tg_name") or u.get("rubika_name") or "").strip()
+            name = (u.get("tg_name") or "").strip()
             short_name = (name[:14] + "…") if len(name) > 15 else name
             label_main = f"{short_name} ({uid})" if short_name else f"{uid}"
             if is_banned:
@@ -1688,9 +1688,6 @@ async def show_admin_user_detail(
     is_banned = bool(u.get("is_banned"))
     is_vip = bool(u.get("is_vip"))
     tg_name = db.escape_html((u.get("tg_name") or "").strip())
-    tg_username = db.escape_html((u.get("tg_username") or "").strip().lstrip("@"))
-    name = db.escape_html((u.get("rubika_name") or "").strip())
-    phone = db.escape_html((u.get("rubika_phone") or "").strip())
     sess_line = "متصل" if has_sess else "قطع"
     if is_banned:
         access_line = "🚫 مسدود"
@@ -1702,22 +1699,13 @@ async def show_admin_user_detail(
     lines = [
         "👤 <b>جزئیات کاربر</b>",
         "",
-        "<b>تلگرام</b>",
-        f"▫️ شناسه: <code>{target_uid}</code>",
+        f"▫️ شناسه تلگرام: <code>{target_uid}</code>",
     ]
     if tg_name:
         lines.append(f"▫️ نام: {tg_name}")
-    if tg_username:
-        lines.append(f"▫️ نام کاربری: @{tg_username}")
-
-    lines.extend(["", "<b>روبیکا</b>", f"▫️ نشست: {sess_line}"])
-    if name:
-        lines.append(f"▫️ نام: {name}")
-    if phone:
-        lines.append(f"▫️ شماره: <code>{phone}</code>")
 
     lines.extend([
-        "",
+        f"▫️ نشست روبیکا: {sess_line}",
         f"▫️ دسترسی: {access_line}",
         f"▫️ اولین ورود: {db.format_relative_fa(u.get('first_seen'))}",
         f"▫️ آخرین فعالیت: {db.format_relative_fa(u.get('last_seen'))}",
