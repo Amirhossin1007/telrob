@@ -119,7 +119,6 @@ ensure_repo() {
 }
 
 link_command() {
-  chmod +x "$APP_DIR/install.sh"
   install -m 755 "$APP_DIR/install.sh" "$BIN_CMD" && ok "telrob command installed at $BIN_CMD (available from anywhere)"
 }
 
@@ -337,7 +336,7 @@ do_update() {
   local before after
   before="$(md5sum "$APP_DIR/install.sh" | cut -d' ' -f1)"
   info "Fetching the latest version from GitHub..."
-  if ! git -c safe.directory="$APP_DIR" -C "$APP_DIR" pull --ff-only; then
+  if ! git -c safe.directory="$APP_DIR" -c core.fileMode=false -C "$APP_DIR" pull --ff-only; then
     err "git pull failed (probably local changes, or a private repo without access)."
     warn "Settings (.env), database and sessions were not touched."
     return 1
