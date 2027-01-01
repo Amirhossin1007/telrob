@@ -552,25 +552,18 @@ def get_send_confirm_kb(
         rows.append([{"text": "🗜 فایل ZIP است", "callback_data": "zip_already"}])
     else:
         z_label = "🗜 فشرده‌سازی ZIP: روشن" if zip_enabled else "🗜 فشرده‌سازی ZIP: خاموش"
-        z_btn: Dict[str, Any] = {"text": z_label, "callback_data": f"toggle_file_zip:{original_msg_id}"}
-        if zip_enabled:
-            z_btn["style"] = "success"
-        rows.append([z_btn])
+        rows.append([{"text": z_label, "callback_data": f"toggle_file_zip:{original_msg_id}"}])
 
     if file_size > db.AUTO_SPLIT_THRESHOLD_BYTES:
         rows.append([
             {
-                "text": f"🔒 پارت‌بندی: فعال (اجباری، {part_mb}MB)",
+                "text": f"🔒 پارت‌بندی: اجباری ({part_mb}MB)",
                 "callback_data": "split_locked",
-                "style": "danger",
             }
         ])
     else:
         s_label = f"🧩 پارت‌بندی: روشن ({part_mb}MB)" if split_enabled else "🧩 پارت‌بندی: خاموش"
-        s_btn: Dict[str, Any] = {"text": s_label, "callback_data": f"toggle_file_split:{original_msg_id}"}
-        if split_enabled:
-            s_btn["style"] = "success"
-        rows.append([s_btn])
+        rows.append([{"text": s_label, "callback_data": f"toggle_file_split:{original_msg_id}"}])
 
     rows.append([{"text": "🛑 انصراف", "callback_data": f"send_cancel:{original_msg_id}", "style": "danger"}])
     return _make_inline(rows)
@@ -670,29 +663,31 @@ def _build_send_confirm_text(file_info: Dict[str, Any]) -> str:
     _, total_parts, part_sizes = db.compute_split_plan(file_size, split_on, part_mb)
 
     lines = [
-        "📦 <b>آماده‌سازی ارسال به پیام‌های ذخیره‌شده روبیکا</b>",
+        "📦 <b>آماده‌سازی ارسال فایل</b>",
         "",
         f"📄 نام: <code>{db.escape_html(file_name)}</code>",
         f"📏 حجم: {db.format_size(file_size)}",
+        "📍 مقصد: پیام‌های ذخیره‌شده روبیکا (سیو مسیج)",
+        "",
         f"🗜 فشرده‌سازی: {compress_line}",
     ]
 
     if file_size > db.AUTO_SPLIT_THRESHOLD_BYTES:
         summary = db.format_part_sizes_summary(part_sizes)
-        lines.append(f"🔒 پارت‌بندی: اجباری (حجم بالای 99MB)، {db.fa_num(total_parts)} پارت")
-        lines.append(f"📐 حجم هر پارت: {summary}")
+        lines.append(f"🔒 پارت‌بندی: اجباری ({db.fa_num(total_parts)} پارت — بالای 99MB)")
+        lines.append(f"📐 اندازه‌ی پارت‌ها: {summary}")
         if zip_on and not is_zip and ext not in ALREADY_COMPRESSED_EXTS:
-            lines.append("💡 اگر پس از فشرده‌سازی حجم زیر 99MB شود، یک‌جا ارسال می‌شود.")
-        if not zip_on:
-            lines.append("💡 هر پارت در قالب ZIP بدون فشرده‌سازی ارسال می‌شود تا روبیکا آن را بپذیرد.")
+            lines.extend(["", "💡 اگر پس از فشرده‌سازی حجم زیر 99MB شود، یک‌جا ارسال می‌شود."])
+        elif not zip_on:
+            lines.extend(["", "💡 هر پارت در قالب ZIP بدون فشرده‌سازی ارسال می‌شود."])
     elif total_parts > 1:
         summary = db.format_part_sizes_summary(part_sizes)
-        lines.append(f"🧩 پارت‌بندی: روشن، {db.fa_num(total_parts)} پارت")
-        lines.append(f"📐 حجم هر پارت: {summary}")
+        lines.append(f"🧩 پارت‌بندی: روشن ({db.fa_num(total_parts)} پارت)")
+        lines.append(f"📐 اندازه‌ی پارت‌ها: {summary}")
     else:
         lines.append("🧩 پارت‌بندی: خاموش (یک فایل)")
 
-    lines.append("⏱ مهلت هر آپلود یا پارت: ۶۰ ثانیه")
+    lines.extend(["", "⏱ مهلت هر آپلود یا پارت: ۶۰ ثانیه"])
     return "\n".join(lines)
 
 
