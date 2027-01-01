@@ -181,7 +181,7 @@ install_packages() {
 setup_venv() {
   info "Creating virtualenv and installing Python packages (this may take a few minutes)..."
   [[ -d "$VENV_DIR" ]] || python3 -m venv "$VENV_DIR" || { err "Could not create the virtualenv."; return 1; }
-  if "$VENV_DIR/bin/pip" install -q -U pip && "$VENV_DIR/bin/pip" install -q -U -r "$APP_DIR/requirements.txt"; then
+  if "$VENV_DIR/bin/pip" install -q -U pip && "$VENV_DIR/bin/pip" install -q -r "$APP_DIR/requirements.txt"; then
     ok "Python packages installed/updated"
   else
     err "Installing Python packages failed."
@@ -226,7 +226,7 @@ ask_config() {
   done
 
   info "Checking the bot token..."
-  RESP="$(curl -s --max-time 10 "https://api.telegram.org/bot${BOT_TOKEN}/getMe" || true)"
+  RESP="$(curl -s --max-time 10 -K - <<< "url = \"https://api.telegram.org/bot${BOT_TOKEN}/getMe\"" || true)"
   if grep -q '"ok":true' <<< "$RESP"; then
     ok "Token is valid"
   else
@@ -239,7 +239,6 @@ API_ID=$API_ID
 API_HASH=$API_HASH
 BOT_TOKEN=$BOT_TOKEN
 ADMIN_USER_ID=$ADMIN_USER_ID
-RUBIKA_SESSION=rubika_session
 ENVEOF
   umask 022
   ok ".env saved"

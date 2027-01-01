@@ -300,6 +300,7 @@ def _patch_rubpy_upload(rub_client) -> None:
         index = 0
         resets = 0
         upload_result = None
+        upload_started = time.monotonic()
 
         while index < total_parts:
             if isinstance(file, str):
@@ -338,11 +339,13 @@ def _patch_rubpy_upload(rub_client) -> None:
 
             if upload_result and upload_result.get("status") == "ERROR_TRY_AGAIN":
                 resets += 1
+                remaining_budget = PART_UPLOAD_TIMEOUT_SEC - (time.monotonic() - upload_started)
                 print(
-                    f"[Upload] ERROR_TRY_AGAIN at chunk {index + 1}/{total_parts} (reset {resets}/{MAX_UPLOAD_RESETS})",
+                    f"[Upload] ERROR_TRY_AGAIN at chunk {index + 1}/{total_parts} "
+                    f"(reset {resets}/{MAX_UPLOAD_RESETS}, budget={remaining_budget:.1f}s)",
                     flush=True,
                 )
-                if resets > MAX_UPLOAD_RESETS:
+                if resets > MAX_UPLOAD_RESETS or remaining_budget < 20.0:
                     raise RuntimeError(f"Upload failed: {upload_result}")
                 await asyncio.sleep(1.5)
                 result = await self.client.request_send_file(file_name, file_size, mime)
@@ -495,6 +498,22 @@ def _sleep_cancellable(task_id: int, seconds: float) -> None:
         time.sleep(0.25)
 
 
+def _stop_process_gracefully(p: multiprocessing.Process, term_timeout: float = 2.0) -> None:
+    if not p.is_alive():
+        return
+    try:
+        p.terminate()
+        p.join(term_timeout)
+    except Exception:
+        pass
+    if p.is_alive():
+        try:
+            p.kill()
+            p.join(5.0)
+        except Exception:
+            pass
+
+
 def _send_one_part_with_timeout(
     task_id: int,
     upload_path: str,
@@ -523,12 +542,10 @@ def _send_one_part_with_timeout(
     try:
         while True:
             if _shutdown:
-                p.kill()
-                p.join(5)
+                _stop_process_gracefully(p)
                 raise _WorkerShutdown()
             if db.is_cancel_requested(task_id):
-                p.kill()
-                p.join(5)
+                _stop_process_gracefully(p)
                 raise _UploadCancelled()
 
             if parent_conn.poll(0.4):
@@ -550,8 +567,7 @@ def _send_one_part_with_timeout(
 
             elapsed = time.time() - start_time
             if elapsed >= PART_UPLOAD_TIMEOUT_SEC:
-                p.kill()
-                p.join(5)
+                _stop_process_gracefully(p)
                 raise _UploadTimeout(f"Upload timeout exceeded ({PART_UPLOAD_TIMEOUT_SEC}s).")
 
             if chat_id and status_msg_id and (time.time() - last_edit_time >= 2.0):
@@ -563,9 +579,7 @@ def _send_one_part_with_timeout(
                 last_edit_time = time.time()
     finally:
         parent_conn.close()
-        if p.is_alive():
-            p.kill()
-            p.join(5)
+        _stop_process_gracefully(p)
 
 
 def _remove_file_quiet(path: Optional[Path]) -> None:
@@ -649,12 +663,18 @@ def process_task(task: Dict[str, Any]) -> None:
             return
 
         file_size = source_path.stat().st_size
+        max_safe_slice = max(db.MAX_SPLIT_PART_BYTES - db.ZIP_WRAPPER_OVERHEAD_BYTES, 1024 * 1024)
+        if slice_bytes > max_safe_slice:
+            slice_bytes = max_safe_slice
 
-        # Resolve definitive split plan from real file size + DB flags
+        # Resolve definitive split plan from real file size + DB flags/part count
         if slice_bytes <= 0 and (file_size > db.AUTO_SPLIT_THRESHOLD_BYTES or split_enabled_flag):
             calc_slice, calc_parts, _ = db.compute_split_plan(file_size, split_enabled_flag, split_part_mb_cfg)
             if calc_slice > 0 and calc_parts > 1:
                 slice_bytes = calc_slice
+
+        if slice_bytes <= 0 and db_total_parts > 1 and file_size > 0:
+            slice_bytes = min(max((file_size + db_total_parts - 1) // db_total_parts, 1), max_safe_slice)
 
         if slice_bytes > 0 and file_size > slice_bytes:
             total_parts = (file_size + slice_bytes - 1) // slice_bytes
@@ -670,6 +690,9 @@ def process_task(task: Dict[str, Any]) -> None:
         for k, v in list(parts_state.items()):
             if v == "failed":
                 parts_state[k] = "pending"
+
+        if slice_bytes != int(task.get("split_part_bytes") or 0) or total_parts != db_total_parts:
+            db.update_task_split_plan(task_id, slice_bytes, total_parts, parts_state)
 
         stem = Path(display_name).stem
         done_cnt, _, pending_cnt = db.count_parts_state(parts_state, total_parts)
@@ -779,13 +802,30 @@ def process_task(task: Dict[str, Any]) -> None:
 
         # Post-loop integrity guard: never declare completion unless every part is done
         done_cnt, failed_cnt, pending_cnt = db.count_parts_state(parts_state, total_parts)
-        if done_cnt != total_parts or failed_cnt > 0 or pending_cnt > 0:
+        all_done = all(parts_state.get(str(i)) == "done" for i in range(1, total_parts + 1))
+        if not all_done or done_cnt != total_parts or failed_cnt > 0 or pending_cnt > 0:
             raise RuntimeError(
                 f"Upload loop ended prematurely (done={done_cnt}, failed={failed_cnt}, pending={pending_cnt}, total={total_parts})."
             )
 
-        db.mark_task_done(task_id, total_ul_duration, total_parts, parts_state)
+        marked_done = db.mark_task_done(task_id, total_ul_duration, total_parts, parts_state)
         _remove_file_quiet(source_path)
+        if not marked_done:
+            db.mark_task_cancelled(task_id)
+            print(f"[Task #{task_id}] Upload finished after cancel/replace; marked cancelled.", flush=True)
+            if chat_id and status_msg_id:
+                _tg_api_edit(
+                    chat_id,
+                    status_msg_id,
+                    (
+                        "🛑 <b>آپلود لغو شد و فایل پاک شد</b>\n\n"
+                        f"🔢 کد: <code>#{task_id}</code>\n"
+                        f"📄 فایل: <code>{db.escape_html(display_name)}</code>"
+                    ),
+                    reply_markup=_empty_inline_markup(),
+                    important=True,
+                )
+            return
         avg_spd = file_size / total_ul_duration if total_ul_duration > 0 else 0.0
         print(
             f"[Task #{task_id}] Completed ALL {total_parts} part(s) in {total_ul_duration:.1f}s "
@@ -879,7 +919,7 @@ def process_task(task: Dict[str, Any]) -> None:
         else:
             parts_state[str(failed_part)] = "failed"
             done_cnt, failed_cnt, pending_cnt = db.count_parts_state(parts_state, total_parts)
-            db.mark_task_failed_retryable(
+            updated_retryable = db.mark_task_failed_retryable(
                 task_id=task_id,
                 error_code=code,
                 error_text=error_str,
@@ -888,6 +928,17 @@ def process_task(task: Dict[str, Any]) -> None:
                 failed_part=failed_part,
                 ul_duration=total_ul_duration,
             )
+            if not updated_retryable:
+                _remove_file_quiet(source_path)
+                if chat_id and status_msg_id:
+                    _tg_api_edit(
+                        chat_id,
+                        status_msg_id,
+                        f"🛑 <b>آپلود لغو شد و فایل پاک شد</b>\n\n🔢 کد: <code>#{task_id}</code>",
+                        reply_markup=_empty_inline_markup(),
+                        important=True,
+                    )
+                return
 
             icon = "⏱" if code == "timeout" else "⚠️"
             title = (

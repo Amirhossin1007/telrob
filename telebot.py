@@ -18,7 +18,7 @@ import shutil
 import time
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import aiohttp
 from dotenv import load_dotenv
@@ -77,7 +77,7 @@ ALREADY_COMPRESSED_EXTS = {
     ".apk", ".ipa", ".dmg", ".iso",
 }
 
-pending_files: Dict[int, Dict[str, Any]] = {}
+pending_files: Dict[Tuple[int, int], Dict[str, Any]] = {}
 login_state: Dict[int, Dict[str, Any]] = {}
 grouped_replied: Dict[int, float] = {}
 
@@ -1255,7 +1255,24 @@ async def fast_download(
         for s in senders
     ]
     try:
-        await asyncio.gather(*workers)
+        pending_w = set(workers)
+        while pending_w:
+            done_w, pending_w = await asyncio.wait(pending_w, return_when=asyncio.FIRST_COMPLETED)
+            for w in done_w:
+                try:
+                    w.result()
+                except asyncio.CancelledError:
+                    pass
+                except Exception as e:
+                    failed[0] = True
+                    if failed_err[0] is None:
+                        failed_err[0] = e
+            if failed[0] or cancel_event.is_set():
+                for w in pending_w:
+                    w.cancel()
+                if pending_w:
+                    await asyncio.gather(*pending_w, return_exceptions=True)
+                break
     finally:
         os.close(fd)
         for s in senders:
@@ -1289,6 +1306,7 @@ def _format_queued_text(
     slice_bytes: int,
     total_parts: int,
     parts_state: Dict[str, str],
+    uploads_paused: Optional[bool] = None,
 ) -> str:
     pos_line = f"{db.fa_num(pos)} از {db.fa_num(total)}" if total > 1 else "نوبت بعدی"
     lines = [
@@ -1309,7 +1327,8 @@ def _format_queued_text(
         done_cnt, _, _ = db.count_parts_state(parts_state, total_parts)
         if done_cnt > 0:
             lines.append(f"📊 وضعیت: {db.format_parts_strip(parts_state, total_parts)}")
-    if db.are_uploads_paused():
+    paused = db.are_uploads_paused() if uploads_paused is None else uploads_paused
+    if paused:
         lines.append("⏸ صف آپلود موقتاً توسط ادمین متوقف است.")
     lines.append(f"📍 جایگاه در صف: {pos_line}")
     return "\n".join(lines)
@@ -1391,6 +1410,15 @@ async def progress_display_task(
                 prev_text = text
 
         await asyncio.sleep(1.5)
+
+
+async def _stop_monitor(monitor_task: Optional[asyncio.Task]) -> None:
+    if monitor_task and not monitor_task.done():
+        monitor_task.cancel()
+        try:
+            await monitor_task
+        except asyncio.CancelledError:
+            pass
 
 
 async def _run_single_download(task: Dict[str, Any]) -> None:
@@ -1492,12 +1520,7 @@ async def _run_single_download(task: Dict[str, Any]) -> None:
                     on_progress=on_progress,
                 )
                 done_event.set()
-                if monitor_task and not monitor_task.done():
-                    monitor_task.cancel()
-                    try:
-                        await monitor_task
-                    except asyncio.CancelledError:
-                        pass
+                await _stop_monitor(monitor_task)
 
                 if cancel_event.is_set() or db.is_cancel_requested(task_id):
                     cancel_event.set()
@@ -1524,12 +1547,7 @@ async def _run_single_download(task: Dict[str, Any]) -> None:
             except FileReferenceExpiredError:
                 done_event.set()
                 last_error = "Telegram file reference expired."
-                if monitor_task and not monitor_task.done():
-                    monitor_task.cancel()
-                    try:
-                        await monitor_task
-                    except asyncio.CancelledError:
-                        pass
+                await _stop_monitor(monitor_task)
                 if attempt < MAX_DOWNLOAD_RETRIES:
                     download_path.unlink(missing_ok=True)
                     await asyncio.sleep(1)
@@ -1538,22 +1556,12 @@ async def _run_single_download(task: Dict[str, Any]) -> None:
             except FloodWaitError as e:
                 done_event.set()
                 last_error = f"Telegram FloodWait ({e.seconds}s)"
-                if monitor_task and not monitor_task.done():
-                    monitor_task.cancel()
-                    try:
-                        await monitor_task
-                    except asyncio.CancelledError:
-                        pass
+                await _stop_monitor(monitor_task)
                 break
             except Exception as e:
                 done_event.set()
                 last_error = str(e)
-                if monitor_task and not monitor_task.done():
-                    monitor_task.cancel()
-                    try:
-                        await monitor_task
-                    except asyncio.CancelledError:
-                        pass
+                await _stop_monitor(monitor_task)
                 if source_unavailable or cancel_event.is_set() or db.is_cancel_requested(task_id):
                     break
                 if attempt < MAX_DOWNLOAD_RETRIES:
@@ -1767,7 +1775,7 @@ async def _start_or_prompt_replace(
 
     if new_task_id is None and other_task is not None:
         file_info["created_at"] = time.time()
-        pending_files[original_msg_id] = file_info
+        pending_files[(chat_id, original_msg_id)] = file_info
         old_name = other_task.get("stored_name") or other_task.get("file_name") or "file"
         old_status = _status_label_fa(
             other_task["status"],
@@ -1822,6 +1830,7 @@ async def queue_position_monitor() -> None:
     while True:
         try:
             queued_tasks = db.get_queued_tasks_with_positions()
+            uploads_paused = db.are_uploads_paused()
             active_ids = set()
             for t in queued_tasks:
                 tid = int(t["id"])
@@ -1840,6 +1849,7 @@ async def queue_position_monitor() -> None:
                     int(t.get("file_size") or 0),
                     int(t.get("split_part_bytes") or 0),
                     total_parts, p_state,
+                    uploads_paused=uploads_paused,
                 )
                 if _last_queue_texts.get(tid) != text:
                     ok = await bot_api_edit(
@@ -1944,6 +1954,7 @@ async def _proceed_send_otp(chat_id: int, user_id: int, phone: str) -> None:
             login_state[user_id]["rubika_client"] = rub
             login_state[user_id]["send_result"] = send_result
             login_state[user_id]["state"] = "passkey"
+            login_state[user_id]["passkey_attempts"] = 0
             login_state[user_id]["created_at"] = time.time()
             hint_line = f"\nراهنما: <code>{hint}</code>" if hint else ""
             if status_msg_id:
@@ -1996,12 +2007,34 @@ async def handle_login_passkey_input(event) -> None:
     try:
         send_result = await rub.send_code(phone_number=phone, pass_key=text)
         if getattr(send_result, "status", "") != "OK":
+            attempts = int(state.get("passkey_attempts", 0)) + 1
+            login_state[user_id]["passkey_attempts"] = attempts
+            login_state[user_id]["created_at"] = time.time()
+            if attempts >= 3:
+                try:
+                    await rub.disconnect()
+                except Exception:
+                    pass
+                login_state.pop(user_id, None)
+                _cleanup_incomplete_session(user_id)
+                if status_msg_id:
+                    await bot_api_edit(
+                        event.chat_id, status_msg_id,
+                        "❌ سه بار رمز اشتباه وارد شد. دوباره از «مدیریت اکانت» شروع کنید.",
+                        reply_markup=_empty_inline(),
+                    )
+                await bot_api_send(
+                    event.chat_id, "↩️ به منوی اصلی برگشتید.",
+                    reply_markup=get_main_keyboard(is_admin_user(user_id)),
+                )
+                return
+            remaining = 3 - attempts
             hint = db.escape_html(getattr(send_result, "hint_pass_key", ""))
             hint_line = f"\nراهنما: <code>{hint}</code>" if hint else ""
             if status_msg_id:
                 await bot_api_edit(
                     event.chat_id, status_msg_id,
-                    f"❌ رمز اشتباه است.{hint_line}\n\nدوباره وارد کنید:",
+                    f"❌ رمز اشتباه است.{hint_line}\n{db.fa_num(remaining)} تلاش باقی مانده؛ دوباره وارد کنید:",
                     reply_markup=_empty_inline(),
                 )
             return
@@ -2270,7 +2303,7 @@ async def media_handler(event: events.NewMessage.Event):
             "split_part_mb": int(g["split_part_mb"]),
             "created_at": time.time(),
         }
-        pending_files[event.message.id] = file_info
+        pending_files[(event.chat_id, event.message.id)] = file_info
 
         existing = db.get_user_slot_task(user_id)
         if existing:
@@ -2411,6 +2444,9 @@ async def callback_handler(event: events.CallbackQuery.Event):
         return
 
     message = await event.get_message()
+    if not message:
+        await _ans("پیام دیگر در دسترس نیست.", alert=True)
+        return
 
     # ─── Informational alerts ───
     if data == "split_locked":
@@ -2427,6 +2463,7 @@ async def callback_handler(event: events.CallbackQuery.Event):
     # ─── Account ───
     if data == "acct_add":
         await _ans()
+        await _abort_login_if_active(user_id)
         login_state[user_id] = {"state": "phone", "from_contact": False, "created_at": time.time()}
         await bot_api_edit(
             event.chat_id, message.id,
@@ -2509,8 +2546,8 @@ async def callback_handler(event: events.CallbackQuery.Event):
         except Exception:
             await _ans("خطا", alert=True)
             return
-        info = pending_files.get(original_msg_id)
-        if not info:
+        info = pending_files.get((event.chat_id, original_msg_id))
+        if not info or int(info.get("user_id") or 0) != int(user_id):
             await _ans("اطلاعات فایل منقضی شده است.", alert=True)
             return
         await _ans()
@@ -2534,8 +2571,8 @@ async def callback_handler(event: events.CallbackQuery.Event):
         except Exception:
             await _ans("خطا", alert=True)
             return
-        info = pending_files.get(original_msg_id)
-        if not info:
+        info = pending_files.get((event.chat_id, original_msg_id))
+        if not info or int(info.get("user_id") or 0) != int(user_id):
             await _ans("اطلاعات فایل منقضی شده است.", alert=True)
             return
         if int(info.get("file_size") or 0) > db.AUTO_SPLIT_THRESHOLD_BYTES:
@@ -2565,8 +2602,9 @@ async def callback_handler(event: events.CallbackQuery.Event):
         except Exception:
             await _ans("خطا", alert=True)
             return
-        file_info = pending_files.pop(original_msg_id, None)
-        if not file_info:
+        pk = (event.chat_id, original_msg_id)
+        existing_info = pending_files.get(pk)
+        if not existing_info or int(existing_info.get("user_id") or 0) != int(user_id):
             await _ans("اطلاعات فایل منقضی شده است.", alert=True)
             await bot_api_edit(
                 event.chat_id, message.id,
@@ -2574,6 +2612,7 @@ async def callback_handler(event: events.CallbackQuery.Event):
                 reply_markup=_empty_inline(),
             )
             return
+        file_info = pending_files.pop(pk, None)
         await _ans("ثبت شد")
         await _start_or_prompt_replace(
             user_id=user_id, chat_id=event.chat_id,
@@ -2588,7 +2627,10 @@ async def callback_handler(event: events.CallbackQuery.Event):
         except Exception:
             await _ans("خطا", alert=True)
             return
-        pending_files.pop(original_msg_id, None)
+        pk = (event.chat_id, original_msg_id)
+        existing_info = pending_files.get(pk)
+        if existing_info and int(existing_info.get("user_id") or 0) == int(user_id):
+            pending_files.pop(pk, None)
         await _ans("لغو شد")
         await bot_api_edit(event.chat_id, message.id, "🛑 ارسال فایل لغو شد.", reply_markup=_empty_inline())
         return
@@ -2599,8 +2641,9 @@ async def callback_handler(event: events.CallbackQuery.Event):
         except Exception:
             await _ans("خطا", alert=True)
             return
-        file_info = pending_files.pop(original_msg_id, None)
-        if not file_info:
+        pk = (event.chat_id, original_msg_id)
+        existing_info = pending_files.get(pk)
+        if not existing_info or int(existing_info.get("user_id") or 0) != int(user_id):
             await _ans("اطلاعات فایل جدید منقضی شده است.", alert=True)
             await bot_api_edit(
                 event.chat_id, message.id,
@@ -2608,6 +2651,7 @@ async def callback_handler(event: events.CallbackQuery.Event):
                 reply_markup=_empty_inline(),
             )
             return
+        file_info = pending_files.pop(pk, None)
         await _ans("فایل قبلی پاک می‌شود")
         await _start_or_prompt_replace(
             user_id=user_id, chat_id=event.chat_id,
@@ -2622,7 +2666,10 @@ async def callback_handler(event: events.CallbackQuery.Event):
         except Exception:
             await _ans("خطا", alert=True)
             return
-        pending_files.pop(original_msg_id, None)
+        pk = (event.chat_id, original_msg_id)
+        existing_info = pending_files.get(pk)
+        if existing_info and int(existing_info.get("user_id") or 0) == int(user_id):
+            pending_files.pop(pk, None)
         await _ans("فایل قبلی نگه داشته شد")
         await bot_api_edit(
             event.chat_id, message.id,

@@ -71,27 +71,27 @@ def make_safe_stored_name(original_name: str, task_id: int) -> str:
 
 
 def format_size(size_bytes: int) -> str:
-    """Latin size with a space between number and unit (e.g. '23.40 MB')."""
+    """Latin SI size matching the 99 MB / 95 MB decimal limits (e.g. '23.40 MB')."""
     size_bytes = max(int(size_bytes or 0), 0)
-    if size_bytes < 1024:
+    if size_bytes < 1000:
         return f"{size_bytes} B"
-    if size_bytes < 1024 ** 2:
-        return f"{size_bytes / 1024:.1f} KB"
-    if size_bytes < 1024 ** 3:
-        return f"{size_bytes / 1024 ** 2:.2f} MB"
-    return f"{size_bytes / 1024 ** 3:.2f} GB"
+    if size_bytes < 1000 ** 2:
+        return f"{size_bytes / 1000:.1f} KB"
+    if size_bytes < 1000 ** 3:
+        return f"{size_bytes / 1000 ** 2:.2f} MB"
+    return f"{size_bytes / 1000 ** 3:.2f} GB"
 
 
 def format_speed(speed_bps: float) -> str:
-    """Latin speed with a space between number and unit (e.g. '10.16 MB/s')."""
+    """Latin SI speed with a space between number and unit (e.g. '10.16 MB/s')."""
     speed_bps = max(float(speed_bps or 0), 0.0)
-    if speed_bps < 1024:
+    if speed_bps < 1000:
         return f"{speed_bps:.0f} B/s"
-    if speed_bps < 1024 ** 2:
-        return f"{speed_bps / 1024:.1f} KB/s"
-    if speed_bps < 1024 ** 3:
-        return f"{speed_bps / 1024 ** 2:.2f} MB/s"
-    return f"{speed_bps / 1024 ** 3:.2f} GB/s"
+    if speed_bps < 1000 ** 2:
+        return f"{speed_bps / 1000:.1f} KB/s"
+    if speed_bps < 1000 ** 3:
+        return f"{speed_bps / 1000 ** 2:.2f} MB/s"
+    return f"{speed_bps / 1000 ** 3:.2f} GB/s"
 
 
 def format_duration_fa(seconds: float) -> str:
@@ -871,16 +871,37 @@ def update_task_parts_state(
             )
 
 
+def update_task_split_plan(
+    task_id: int,
+    split_part_bytes: int,
+    total_parts: int,
+    parts_state: Dict[str, str],
+) -> None:
+    done_cnt, _, _ = count_parts_state(parts_state, total_parts)
+    with _tx() as conn:
+        conn.execute(
+            """
+            UPDATE tasks
+            SET split_part_bytes = ?,
+                total_parts = ?,
+                uploaded_parts = ?,
+                parts_state_json = ?
+            WHERE id = ?
+            """,
+            (int(split_part_bytes), int(total_parts), done_cnt, json.dumps(parts_state), int(task_id)),
+        )
+
+
 def mark_task_done(
     task_id: int,
     ul_duration: float,
     total_parts: int,
     parts_state: Dict[str, str],
-) -> None:
+) -> bool:
     now = time.time()
     parts_json = json.dumps(parts_state)
     with _tx() as conn:
-        conn.execute(
+        cur = conn.execute(
             """
             UPDATE tasks
             SET status = 'done',
@@ -894,10 +915,11 @@ def mark_task_done(
                 error_code = NULL,
                 error_stage = NULL,
                 error_text = NULL
-            WHERE id = ?
+            WHERE id = ? AND status = 'uploading' AND cancel_requested = 0 AND delete_requested = 0
             """,
             (int(total_parts), int(total_parts), parts_json, float(ul_duration), now, int(task_id)),
         )
+        return cur.rowcount > 0
 
 
 def mark_task_failed_retryable(
@@ -908,12 +930,12 @@ def mark_task_failed_retryable(
     total_parts: int,
     failed_part: int,
     ul_duration: float,
-) -> None:
+) -> bool:
     now = time.time()
     done_cnt, _, _ = count_parts_state(parts_state, total_parts)
     parts_json = json.dumps(parts_state)
     with _tx() as conn:
-        conn.execute(
+        cur = conn.execute(
             """
             UPDATE tasks
             SET status = 'failed_upload',
@@ -928,7 +950,7 @@ def mark_task_failed_retryable(
                 ul_duration = ?,
                 cancel_requested = 0,
                 finished_at = ?
-            WHERE id = ? AND delete_requested = 0
+            WHERE id = ? AND status = 'uploading' AND delete_requested = 0
             """,
             (
                 str(error_code or "unknown"),
@@ -942,6 +964,20 @@ def mark_task_failed_retryable(
                 int(task_id),
             ),
         )
+        if cur.rowcount > 0:
+            return True
+        conn.execute(
+            """
+            UPDATE tasks
+            SET status = 'cancelled',
+                cancel_requested = 1,
+                current_part = 0,
+                finished_at = ?
+            WHERE id = ? AND status = 'uploading' AND delete_requested = 1
+            """,
+            (now, int(task_id)),
+        )
+        return False
 
 
 def mark_task_failed_final(
@@ -1212,7 +1248,11 @@ def get_all_active_tasks() -> List[Dict[str, Any]]:
             SLOT_STATUSES,
         ).fetchall()
         tasks = [dict(r) for r in rows]
-        pos_map = {t["id"]: t["position"] for t in get_queued_tasks_with_positions()}
+        queued_sorted = sorted(
+            (t for t in tasks if t["status"] == "queued"),
+            key=lambda t: (t.get("queued_at") or 0.0, t["id"]),
+        )
+        pos_map = {t["id"]: idx for idx, t in enumerate(queued_sorted, start=1)}
         total_queued = len(pos_map)
         for t in tasks:
             t["queue_pos"] = pos_map.get(t["id"], 0)
@@ -1357,15 +1397,35 @@ def get_simple_stats() -> Dict[str, Any]:
         done_cnt = 0
         failed_cnt = 0
         cancelled_cnt = 0
+        counts: Dict[str, Any] = {
+            "waiting_download": 0,
+            "downloading": 0,
+            "queued": 0,
+            "uploading": 0,
+            "failed_upload": 0,
+        }
         for r in status_rows:
             st = r["status"]
             cnt = int(r["cnt"])
-            if st == "done":
+            if st in counts:
+                counts[st] = cnt
+            elif st == "done":
                 done_cnt += cnt
             elif st == "cancelled":
                 cancelled_cnt += cnt
-            elif st in ("failed_upload", "failed_final", "failed"):
+            if st in ("failed_upload", "failed_final", "failed"):
                 failed_cnt += cnt
+
+        counts["active_total"] = (
+            counts["waiting_download"]
+            + counts["downloading"]
+            + counts["queued"]
+            + counts["uploading"]
+        )
+        paused_row = conn.execute(
+            "SELECT value FROM settings WHERE key = 'global_uploads_paused'"
+        ).fetchone()
+        counts["paused"] = bool(paused_row and paused_row["value"] == "1")
 
         ul_agg = conn.execute(
             """
@@ -1388,5 +1448,5 @@ def get_simple_stats() -> Dict[str, Any]:
         "cancelled": cancelled_cnt,
         "total_ul_bytes": total_ul_bytes,
         "avg_ul_speed": avg_ul_speed,
-        "counts": get_queue_counts(),
+        "counts": counts,
     }
