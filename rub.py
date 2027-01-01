@@ -10,7 +10,7 @@ Rubika upload worker:
 - Hard 60s timeout per file or per part.
 - Per-part persistent state: completed parts stay done, failed part is marked failed,
   remaining parts stay pending; retry resumes at the failed part and finishes all remaining parts.
-- English-only logs/comments/errors; Persian Telegram UI with Latin task IDs, sizes and speeds (with space).
+- English-only logs/comments/errors; Persian Telegram UI with Latin task IDs and compact sizes/speeds.
 """
 import asyncio
 import json

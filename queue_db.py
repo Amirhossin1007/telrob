@@ -71,27 +71,27 @@ def make_safe_stored_name(original_name: str, task_id: int) -> str:
 
 
 def format_size(size_bytes: int) -> str:
-    """Latin SI size matching the 99 MB / 95 MB decimal limits (e.g. '23.40 MB')."""
+    """Latin SI size with no space before unit (e.g. '23.40MB')."""
     size_bytes = max(int(size_bytes or 0), 0)
     if size_bytes < 1000:
-        return f"{size_bytes} B"
+        return f"{size_bytes}B"
     if size_bytes < 1000 ** 2:
-        return f"{size_bytes / 1000:.1f} KB"
+        return f"{size_bytes / 1000:.1f}KB"
     if size_bytes < 1000 ** 3:
-        return f"{size_bytes / 1000 ** 2:.2f} MB"
-    return f"{size_bytes / 1000 ** 3:.2f} GB"
+        return f"{size_bytes / 1000 ** 2:.2f}MB"
+    return f"{size_bytes / 1000 ** 3:.2f}GB"
 
 
 def format_speed(speed_bps: float) -> str:
-    """Latin SI speed with a space between number and unit (e.g. '10.16 MB/s')."""
+    """Latin SI speed with no space before unit (e.g. '10.16MB/s')."""
     speed_bps = max(float(speed_bps or 0), 0.0)
     if speed_bps < 1000:
-        return f"{speed_bps:.0f} B/s"
+        return f"{speed_bps:.0f}B/s"
     if speed_bps < 1000 ** 2:
-        return f"{speed_bps / 1000:.1f} KB/s"
+        return f"{speed_bps / 1000:.1f}KB/s"
     if speed_bps < 1000 ** 3:
-        return f"{speed_bps / 1000 ** 2:.2f} MB/s"
-    return f"{speed_bps / 1000 ** 3:.2f} GB/s"
+        return f"{speed_bps / 1000 ** 2:.2f}MB/s"
+    return f"{speed_bps / 1000 ** 3:.2f}GB/s"
 
 
 def format_duration_fa(seconds: float) -> str:

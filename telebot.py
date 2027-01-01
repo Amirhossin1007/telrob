@@ -9,7 +9,7 @@ Telegram-to-Rubika relay bot:
 - Clean status-based Bot API button colors (success / danger / primary).
 - Single-slot-per-user with replace confirmation & per-part resumable 60s upload retry.
 - Clear error message if the original file message is deleted/unavailable before download.
-- English-only server logs/comments/errors; Persian UI with Persian digits for counts/times and Latin sizes/speeds with a space.
+- English-only server logs/comments/errors; Persian UI with Persian digits for counts/times and compact Latin sizes/speeds.
 """
 import asyncio
 import json
@@ -531,13 +531,13 @@ def get_send_confirm_kb(
     if file_size > db.AUTO_SPLIT_THRESHOLD_BYTES:
         rows.append([
             {
-                "text": f"🔒 پارت‌بندی: فعال (اجباری، {part_mb} MB)",
+                "text": f"🔒 پارت‌بندی: فعال (اجباری، {part_mb}MB)",
                 "callback_data": "split_locked",
                 "style": "danger",
             }
         ])
     else:
-        s_label = f"🧩 پارت‌بندی: روشن ({part_mb} MB)" if split_enabled else "🧩 پارت‌بندی: خاموش"
+        s_label = f"🧩 پارت‌بندی: روشن ({part_mb}MB)" if split_enabled else "🧩 پارت‌بندی: خاموش"
         s_style = "success" if split_enabled else "primary"
         rows.append([{"text": s_label, "callback_data": f"toggle_file_split:{original_msg_id}", "style": s_style}])
 
@@ -561,9 +561,9 @@ def get_admin_settings_kb(s: Dict[str, Any]) -> dict:
     zip_style = "success" if s["zip_enabled"] else "danger"
 
     split_label = (
-        "🧩 پارت‌بندی پیش‌فرض (زیر 99 MB): روشن"
+        "🧩 پارت‌بندی پیش‌فرض (زیر 99MB): روشن"
         if s["split_enabled"]
-        else "🧩 پارت‌بندی پیش‌فرض (زیر 99 MB): خاموش"
+        else "🧩 پارت‌بندی پیش‌فرض (زیر 99MB): خاموش"
     )
     split_style = "success" if s["split_enabled"] else "danger"
 
@@ -573,7 +573,7 @@ def get_admin_settings_kb(s: Dict[str, Any]) -> dict:
     def _size_btn(mb: int) -> dict:
         selected = s["split_part_mb"] == mb
         b: Dict[str, Any] = {
-            "text": f"✅ {mb} MB" if selected else f"{mb} MB",
+            "text": f"✅ {mb}MB" if selected else f"{mb}MB",
             "callback_data": f"adm_set_mb:{mb}",
         }
         if selected:
@@ -644,10 +644,10 @@ def _build_send_confirm_text(file_info: Dict[str, Any]) -> str:
 
     if file_size > db.AUTO_SPLIT_THRESHOLD_BYTES:
         summary = db.format_part_sizes_summary(part_sizes)
-        lines.append(f"🔒 پارت‌بندی: اجباری (حجم بالای 99 MB)، {db.fa_num(total_parts)} پارت")
+        lines.append(f"🔒 پارت‌بندی: اجباری (حجم بالای 99MB)، {db.fa_num(total_parts)} پارت")
         lines.append(f"📐 حجم هر پارت: {summary}")
         if zip_on and not is_zip and ext not in ALREADY_COMPRESSED_EXTS:
-            lines.append("💡 اگر پس از فشرده‌سازی حجم زیر 99 MB شود، یک‌جا ارسال می‌شود.")
+            lines.append("💡 اگر پس از فشرده‌سازی حجم زیر 99MB شود، یک‌جا ارسال می‌شود.")
         if not zip_on:
             lines.append("💡 هر پارت در قالب ZIP بدون فشرده‌سازی ارسال می‌شود تا روبیکا آن را بپذیرد.")
     elif total_parts > 1:
@@ -712,10 +712,10 @@ async def show_admin_settings(chat_id: int, edit_msg_id: Optional[int] = None) -
     text = (
         "⚙️ <b>تنظیمات سیستم (برای همه کاربران)</b>\n\n"
         f"🗜 فشرده‌سازی ZIP پیش‌فرض: {'روشن' if s['zip_enabled'] else 'خاموش'}\n"
-        f"🧩 پارت‌بندی پیش‌فرض (زیر 99 MB): {'روشن' if s['split_enabled'] else 'خاموش'}\n"
-        f"📐 اندازه‌ی پیش‌فرض پارت: {s['split_part_mb']} MB\n"
+        f"🧩 پارت‌بندی پیش‌فرض (زیر 99MB): {'روشن' if s['split_enabled'] else 'خاموش'}\n"
+        f"📐 اندازه‌ی پیش‌فرض پارت: {s['split_part_mb']}MB\n"
         f"📬 وضعیت صف آپلود: {pause_text}\n\n"
-        "فایل‌های بالای 99 MB همیشه به‌صورت اجباری پارت‌بندی می‌شوند."
+        "فایل‌های بالای 99MB همیشه به‌صورت اجباری پارت‌بندی می‌شوند."
     )
     markup = get_admin_settings_kb(s)
     if edit_msg_id:
@@ -2209,7 +2209,7 @@ async def start_handler(event: events.NewMessage.Event):
         "📦 <b>انتقال فایل از تلگرام به روبیکا</b>\n\n"
         "فایل‌ها فقط به پیام‌های ذخیره‌شده‌ی اکانت روبیکای خودتان ارسال می‌شوند.\n"
         "• از «👤 مدیریت اکانت» وارد اکانت روبیکا شوید و فایل بفرستید.\n"
-        "• فایل‌های بالای 99 MB خودکار پارت‌بندی می‌شوند تا ارسال شوند.\n"
+        "• فایل‌های بالای 99MB خودکار پارت‌بندی می‌شوند تا ارسال شوند.\n"
         "• از هر کاربر هم‌زمان فقط یک فایل روی سرور می‌ماند و هر آپلود ۶۰ ثانیه مهلت دارد."
     )
     await bot_api_send(event.chat_id, text, reply_markup=get_main_keyboard(is_admin_user(user_id)))
@@ -2451,7 +2451,7 @@ async def callback_handler(event: events.CallbackQuery.Event):
     # ─── Informational alerts ───
     if data == "split_locked":
         await _ans(
-            "حجم این فایل بالای 99 MB است. به دلیل محدودیت روبیکا، پارت‌بندی برای امکان آپلود حتماً باید فعال باشد.",
+            "حجم این فایل بالای 99MB است. به دلیل محدودیت روبیکا، پارت‌بندی برای امکان آپلود حتماً باید فعال باشد.",
             alert=True,
         )
         return
@@ -2577,7 +2577,7 @@ async def callback_handler(event: events.CallbackQuery.Event):
             return
         if int(info.get("file_size") or 0) > db.AUTO_SPLIT_THRESHOLD_BYTES:
             await _ans(
-                "حجم این فایل بالای 99 MB است و پارت‌بندی اجباری است.",
+                "حجم این فایل بالای 99MB است و پارت‌بندی اجباری است.",
                 alert=True,
             )
             return
