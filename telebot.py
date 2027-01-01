@@ -1619,9 +1619,11 @@ async def progress_display_task(
     last_sample_time = start_time
     last_bytes = 0
     prev_text = ""
+    ema_speed = 0.0
     smooth_remaining = 0.0
+    slow_streak = 0
     first_calc = True
-    last_wall_tick = time.time()
+    last_wall_tick = start_time
 
     while not done_event.is_set():
         if db.is_cancel_requested(task_id):
@@ -1633,27 +1635,59 @@ async def progress_display_task(
         current = progress_state.get("downloaded", 0)
         total = progress_state.get("total", 1) or 1
         now = time.time()
+        wall_dt = max(now - last_wall_tick, 0.0)
+        last_wall_tick = now
+
         interval = now - last_sample_time
-        speed = 0.0
         if interval >= 0.5:
             inst_speed = max((current - last_bytes) / interval, 0.0)
-            elapsed_total = max(now - start_time, 0.1)
-            avg_speed = current / elapsed_total
-            speed = (inst_speed * 0.65 + avg_speed * 0.35) if current > 0 else inst_speed
             last_bytes = current
             last_sample_time = now
+            if inst_speed > 0:
+                if ema_speed <= 0:
+                    ema_speed = inst_speed
+                else:
+                    # React slower to sudden drops so a brief hiccup doesn't skew ETA
+                    alpha = 0.20 if inst_speed >= ema_speed else 0.10
+                    ema_speed = alpha * inst_speed + (1.0 - alpha) * ema_speed
+            elif current > 0:
+                # Brief stall: blend gently toward overall average without zeroing out
+                avg_so_far = current / max(now - start_time, 0.1)
+                ema_speed = 0.90 * ema_speed + 0.10 * avg_so_far if ema_speed > 0 else avg_so_far
 
         percent = min((current / total) * 100.0, 100.0)
-        if speed > 0 and current < total:
-            remaining_bytes = max(total - current, 0)
-            time_str = db.format_duration_fa(remaining_bytes / speed)
-        elif percent >= 100.0:
+        if percent >= 100.0:
             time_str = "پایان"
+        elif ema_speed > 0 and current < total:
+            remaining_bytes = max(total - current, 0)
+            target_eta = remaining_bytes / ema_speed
+            if first_calc:
+                smooth_remaining = target_eta
+                first_calc = False
+            else:
+                # Always bias toward counting down naturally with wall clock
+                smooth_remaining = max(smooth_remaining - wall_dt, 0.0)
+                diff = target_eta - smooth_remaining
+                if diff < 0:
+                    # Faster than expected: glide down smoothly
+                    slow_streak = 0
+                    smooth_remaining = max(smooth_remaining + diff * 0.35, 0.0)
+                else:
+                    # Slower than expected: only raise ETA on a sustained slowdown, capped gently
+                    deadband = max(smooth_remaining * 0.15, 5.0)
+                    if diff > deadband:
+                        slow_streak += 1
+                        if slow_streak >= 3:
+                            max_step = max(smooth_remaining * 0.10, 3.0)
+                            smooth_remaining += min(diff * 0.15, max_step)
+                    else:
+                        slow_streak = 0
+            time_str = db.format_duration_fa(max(smooth_remaining, 1.0))
         else:
             time_str = "در حال محاسبه"
 
         pct_str = f"{percent:.1f}"
-        speed_str = db.format_speed(speed) if speed > 0 else "در حال محاسبه"
+        speed_str = db.format_speed(ema_speed) if ema_speed > 0 else "در حال محاسبه"
         text = (
             "📥 <b>در حال دانلود از تلگرام</b>\n\n"
             f"▫️ کد: <code>#{task_id}</code>\n"
