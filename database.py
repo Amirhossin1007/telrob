@@ -1088,7 +1088,7 @@ def claim_next_upload() -> Optional[Dict[str, Any]]:
     now = time.time()
     with _tx() as conn:
         paused = conn.execute(
-            "SELECT value FROM settings WHERE key IN ('global_uploads_paused', 'global_bot_enabled')"
+            "SELECT key, value FROM settings WHERE key IN ('global_uploads_paused', 'global_bot_enabled')"
         ).fetchall()
         pmap = {r["key"]: r["value"] for r in paused}
         if pmap.get("global_uploads_paused") == "1" or pmap.get("global_bot_enabled") == "0":
