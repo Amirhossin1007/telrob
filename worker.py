@@ -1190,6 +1190,11 @@ def process_task(task: Dict[str, Any]) -> None:
                 next_retries = prev_retries + 1
                 if code == "rate_limit":
                     backoff_sec = min(180.0 + prev_retries * 120.0, 600.0)
+                    db.set_global_upload_cooldown(backoff_sec)
+                    print(
+                        f"[Worker] Global Rubika rate-limit cooldown set for {backoff_sec:.0f}s",
+                        flush=True,
+                    )
                 else:
                     backoff_sec = min(5.0 + prev_retries * 3.0, 25.0)
                 requeued = db.requeue_task_for_retry(

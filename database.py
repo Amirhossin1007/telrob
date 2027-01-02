@@ -49,6 +49,7 @@ DEFAULT_SETTINGS = {
     "global_max_file_mb": "0",
     "global_daily_quota_mb": "0",
     "global_bot_enabled": "1",
+    "global_ul_cooldown_until": "0",
 }
 
 
@@ -540,6 +541,27 @@ def are_uploads_paused() -> bool:
             "SELECT value FROM settings WHERE key = 'global_uploads_paused'"
         ).fetchone()
     return bool(row and row["value"] == "1")
+
+
+def set_global_upload_cooldown(seconds: float) -> float:
+    """Pauses the entire upload queue until now + seconds without overwriting a longer cooldown."""
+    now = time.time()
+    target = now + max(float(seconds), 1.0)
+    with _tx() as conn:
+        row = conn.execute(
+            "SELECT value FROM settings WHERE key = 'global_ul_cooldown_until'"
+        ).fetchone()
+        try:
+            current = float(row["value"]) if row else 0.0
+        except Exception:
+            current = 0.0
+        final_ts = max(current, target)
+        conn.execute(
+            "INSERT INTO settings(key, value) VALUES('global_ul_cooldown_until', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (str(final_ts),),
+        )
+        return final_ts
 
 
 def get_db_admins() -> List[Dict[str, Any]]:
@@ -1088,11 +1110,16 @@ def claim_next_upload() -> Optional[Dict[str, Any]]:
     now = time.time()
     with _tx() as conn:
         paused = conn.execute(
-            "SELECT key, value FROM settings WHERE key IN ('global_uploads_paused', 'global_bot_enabled')"
+            "SELECT key, value FROM settings WHERE key IN ('global_uploads_paused', 'global_bot_enabled', 'global_ul_cooldown_until')"
         ).fetchall()
         pmap = {r["key"]: r["value"] for r in paused}
         if pmap.get("global_uploads_paused") == "1" or pmap.get("global_bot_enabled") == "0":
             return None
+        try:
+            if float(pmap.get("global_ul_cooldown_until") or 0.0) > now:
+                return None
+        except Exception:
+            pass
 
         busy = conn.execute("SELECT id FROM tasks WHERE status = 'uploading' LIMIT 1").fetchone()
         if busy is not None:
