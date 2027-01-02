@@ -1069,9 +1069,13 @@ def get_admin_settings_kb(s: Dict[str, Any], section: str = "main") -> dict:
             [{"text": "↩️ بازگشت به تنظیمات", "callback_data": "adm_set_sec:main"}],
         ])
 
+    bot_on = bool(s.get("bot_enabled", True))
+    power_label = "🟢 ربات روشن است (خاموش کردن)" if bot_on else "🔴 ربات خاموش است (روشن کردن)"
+    power_style = "success" if bot_on else "danger"
     pause_label = "▶️ از سرگیری صف آپلود" if s["uploads_paused"] else "⏸ توقف موقت صف آپلود"
     pause_style = "success" if s["uploads_paused"] else "danger"
     return _make_inline([
+        [{"text": power_label, "callback_data": "adm_toggle_bot", "style": power_style}],
         [{"text": "🧩 پارت‌بندی و فشرده‌سازی", "callback_data": "adm_set_sec:files"}],
         [
             {"text": "⚡ سرعت و مهلت", "callback_data": "adm_set_sec:perf"},
@@ -1221,8 +1225,10 @@ async def show_admin_settings(chat_id: int, edit_msg_id: Optional[int] = None, s
         max_f_txt = "نامحدود" if max_f == 0 else f"{max_f}MB"
         quota = int(s.get("daily_quota_mb") or 0)
         quota_txt = "نامحدود" if quota == 0 else f"{quota}MB"
+        bot_state_txt = "🟢 روشن" if s.get("bot_enabled", True) else "🔴 خاموش (تعمیرات)"
         text = (
             "⚙️ <b>تنظیمات سیستم</b>\n\n"
+            f"• وضعیت ربات: {bot_state_txt}\n"
             f"• سایز پارت: {s['split_part_mb']}MB | قفل اجباری: {'روشن' if s.get('force_split_enabled', True) else 'خاموش'}\n"
             f"• سقف دانلود: {dl_txt} | مهلت آپلود: {int(s.get('upload_timeout_sec') or 60)}s\n"
             f"• سقف فایل: {max_f_txt} | سهمیه روزانه: {quota_txt}\n\n"
@@ -3278,6 +3284,17 @@ async def handle_login_otp_input(event) -> None:
             )
 
 
+def _is_bot_enabled() -> bool:
+    return bool(db.get_global_settings().get("bot_enabled", True))
+
+
+_BOT_OFF_TEXT = (
+    "🔧 <b>ربات فعلاً خاموش است</b>\n\n"
+    "سرویس‌ها موقتاً برای به‌روزرسانی یا نگهداری متوقف شده‌اند.\n"
+    "لطفاً کمی بعد دوباره امتحان کن."
+)
+
+
 @client.on(events.NewMessage(pattern=r"^/start$"))
 async def start_handler(event: events.NewMessage.Event):
     if event.out:
@@ -3289,6 +3306,10 @@ async def start_handler(event: events.NewMessage.Event):
         edit_state.pop(user_id, None)
         admin_input_state.pop(user_id, None)
         broadcast_state.pop(user_id, None)
+
+        if not is_admin_user(user_id) and not _is_bot_enabled():
+            await bot_api_send(event.chat_id, _BOT_OFF_TEXT)
+            return
 
         if not is_admin_user(user_id) and db.is_user_banned(user_id):
             await bot_api_send(event.chat_id, "🚫 دسترسی شما به این ربات مسدود شده است.")
@@ -3322,6 +3343,9 @@ async def unknown_command_handler(event: events.NewMessage.Event):
         return
     user_id = event.sender_id
     try:
+        if not is_admin_user(user_id) and not _is_bot_enabled():
+            await bot_api_send(event.chat_id, _BOT_OFF_TEXT)
+            return
         if not is_admin_user(user_id) and db.is_user_banned(user_id):
             await bot_api_send(event.chat_id, "🚫 دسترسی شما به این ربات مسدود شده است.")
             return
@@ -3403,6 +3427,10 @@ async def media_handler(event: events.NewMessage.Event):
         return
     user_id = event.sender_id
     await _touch_event_user(event)
+
+    if not is_admin_user(user_id) and not _is_bot_enabled():
+        await bot_api_send(event.chat_id, _BOT_OFF_TEXT, reply_to_message_id=event.message.id)
+        return
 
     if not is_admin_user(user_id) and db.is_user_banned(user_id):
         await bot_api_send(
@@ -3627,6 +3655,10 @@ async def text_handler(event: events.NewMessage.Event):
     await _touch_event_user(event)
     text = (event.text or "").strip()
     if not text:
+        return
+
+    if not is_admin_user(user_id) and not _is_bot_enabled():
+        await bot_api_send(event.chat_id, _BOT_OFF_TEXT)
         return
 
     if not is_admin_user(user_id) and db.is_user_banned(user_id):
@@ -3916,6 +3948,10 @@ async def callback_handler(event: events.CallbackQuery.Event):
 
 
 async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int, data: str, is_admin: bool, _ans) -> None:
+
+    if not is_admin and not _is_bot_enabled():
+        await _ans("ربات فعلاً خاموش است. کمی بعد دوباره امتحان کن.", alert=True)
+        return
 
     if not is_admin and db.is_user_banned(user_id):
         await _ans("دسترسی شما مسدود شده است.", alert=True)
@@ -4685,6 +4721,21 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         db.set_global_setting("global_upload_timeout_sec", str(sec))
         await _ans(f"مهلت آپلود روی {sec}s تنظیم شد")
         await show_admin_settings(event.chat_id, edit_msg_id=message.id, section="perf")
+        return
+
+    if data == "adm_toggle_bot":
+        if not is_admin:
+            await _ans("دسترسی ندارید.", alert=True)
+            return
+        s = db.get_global_settings()
+        new_val = "0" if s.get("bot_enabled", True) else "1"
+        db.set_global_setting("global_bot_enabled", new_val)
+        db.set_global_setting("global_uploads_paused", "1" if new_val == "0" else "0")
+        await _ans(
+            "ربات خاموش شد و صف آپلود متوقف شد." if new_val == "0" else "ربات روشن شد و همه‌چیز فعال است.",
+            alert=True,
+        )
+        await show_admin_settings(event.chat_id, edit_msg_id=message.id)
         return
 
     if data == "adm_toggle_pause":

@@ -48,6 +48,7 @@ DEFAULT_SETTINGS = {
     "global_force_join_enabled": "0",
     "global_max_file_mb": "0",
     "global_daily_quota_mb": "0",
+    "global_bot_enabled": "1",
 }
 
 
@@ -483,6 +484,7 @@ def get_global_settings() -> Dict[str, Any]:
         "force_join_enabled": raw["global_force_join_enabled"] == "1",
         "max_file_mb": max_file_mb,
         "daily_quota_mb": daily_quota_mb,
+        "bot_enabled": raw["global_bot_enabled"] == "1",
     }
 
 
@@ -1086,9 +1088,10 @@ def claim_next_upload() -> Optional[Dict[str, Any]]:
     now = time.time()
     with _tx() as conn:
         paused = conn.execute(
-            "SELECT value FROM settings WHERE key = 'global_uploads_paused'"
-        ).fetchone()
-        if paused and paused["value"] == "1":
+            "SELECT value FROM settings WHERE key IN ('global_uploads_paused', 'global_bot_enabled')"
+        ).fetchall()
+        pmap = {r["key"]: r["value"] for r in paused}
+        if pmap.get("global_uploads_paused") == "1" or pmap.get("global_bot_enabled") == "0":
             return None
 
         busy = conn.execute("SELECT id FROM tasks WHERE status = 'uploading' LIMIT 1").fetchone()
