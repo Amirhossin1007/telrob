@@ -12,6 +12,7 @@ Rubika upload worker:
 - English-only logs/comments/errors; Persian Telegram UI with Latin task IDs and compact sizes/speeds.
 """
 import asyncio
+import builtins
 import json
 import logging
 import multiprocessing
@@ -46,7 +47,7 @@ COPY_BUF_SIZE = 4 * 1024 * 1024
 PART_UPLOAD_TIMEOUT_SEC = 60
 INTER_PART_DELAY_SEC = 5.0
 MAX_UPLOAD_RESETS = 2
-AUTO_PART_RETRIES = 3
+AUTO_PART_RETRIES = 10
 AUTO_RETRY_COOLDOWN_SEC = 4.0
 
 _http = requests.Session()
@@ -103,7 +104,19 @@ def _remove_session_files(session_name: str) -> None:
 def _classify_error(error_str: str, timeout_sec: int = PART_UPLOAD_TIMEOUT_SEC) -> Tuple[str, str, bool]:
     low = (error_str or "").lower()
 
-    if any(k in low for k in ("not_registered", "invalid_auth", "unregistered", "authkey", "auth_not_found", "no session")):
+    if any(
+        k in low
+        for k in (
+            "not_registered",
+            "invalid_auth",
+            "unregistered",
+            "authkey",
+            "auth_not_found",
+            "no session",
+            "eof when reading a line",
+            "eoferror",
+        )
+    ):
         return (
             "session_invalid",
             "نشست روبیکا دیگر معتبر نیست. فایل ذخیره‌شده هم پاک شد؛ دوباره وارد اکانت شوید.",
@@ -145,7 +158,26 @@ def _classify_error(error_str: str, timeout_sec: int = PART_UPLOAD_TIMEOUT_SEC) 
             True,
         )
 
-    if any(k in low for k in ("error_try_again", "server_error", "502", "503", "504", "bad gateway", "text/html", "jsondecodeerror", "expecting value")):
+    if any(
+        k in low
+        for k in (
+            "error_try_again",
+            "server_error",
+            "502",
+            "503",
+            "504",
+            "bad gateway",
+            "text/html",
+            "jsondecodeerror",
+            "expecting value",
+            "invalid_input",
+            "error_generic",
+            "upload failed: {}",
+            "'data': none",
+            "nonetype",
+            "send_document returned none",
+        )
+    ):
         return (
             "server_error",
             "سرور روبیکا خطای موقت داد و پاسخ درست برنگرداند.",
@@ -371,7 +403,7 @@ def _patch_rubpy_upload(rub_client, timeout_sec: int = PART_UPLOAD_TIMEOUT_SEC) 
                         },
                         data=data,
                         proxy=self.client.proxy,
-                        timeout=aiohttp.ClientTimeout(total=10),
+                        timeout=aiohttp.ClientTimeout(total=12),
                     ) as response:
                         upload_result = await response.json(content_type=None)
                         if not isinstance(upload_result, dict):
@@ -401,11 +433,23 @@ def _patch_rubpy_upload(rub_client, timeout_sec: int = PART_UPLOAD_TIMEOUT_SEC) 
                     continue
                 raise chunk_err
 
-            if upload_result and upload_result.get("status") == "ERROR_TRY_AGAIN":
+            is_last_chunk = (index + 1) == total_parts
+            transient_dict = (
+                not isinstance(upload_result, dict)
+                or not upload_result
+                or upload_result.get("status") in ("ERROR_TRY_AGAIN", "ERROR_GENERIC")
+                or upload_result.get("status_det") == "INVALID_INPUT"
+                or (
+                    is_last_chunk
+                    and upload_result.get("status") == "OK"
+                    and not isinstance(upload_result.get("data"), dict)
+                )
+            )
+            if transient_dict:
                 resets += 1
                 remaining_budget = timeout_sec - (time.monotonic() - upload_started)
                 print(
-                    f"[Upload] ERROR_TRY_AGAIN at chunk {index + 1}/{total_parts} "
+                    f"[Upload] Transient upload reply at chunk {index + 1}/{total_parts}: {upload_result} "
                     f"(reset {resets}/{MAX_UPLOAD_RESETS}, budget={remaining_budget:.1f}s)",
                     flush=True,
                 )
@@ -456,6 +500,10 @@ def send_file_to_rubika(
     cap = caption.strip() if caption else None
     file_size = os.path.getsize(file_path)
 
+    def _no_input(_prompt=""):
+        raise RuntimeError("AUTH_NOT_FOUND")
+
+    builtins.input = _no_input
     rub = RubikaClient(name=session_name, timeout=12)
     try:
         rub.start()
@@ -936,61 +984,28 @@ def process_task(task: Dict[str, Any]) -> None:
                         reply_markup=_inline_cancel_markup(task_id),
                     )
 
-                part_seconds = 0.0
-                for part_attempt in range(AUTO_PART_RETRIES + 1):
-                    try:
-                        part_seconds = _send_one_part_with_timeout(
-                            task_id=task_id,
-                            upload_path=str(upload_path),
-                            caption=part_caption,
-                            session_name=user_session,
-                            chat_id=chat_id,
-                            status_msg_id=status_msg_id,
-                            display_name=part_display_name,
-                            part_index=part_idx,
-                            total_parts=total_parts,
-                            part_size=part_size,
-                            total_size=file_size,
-                            parts_state=parts_state,
-                            original_size=original_size,
-                            zip_enabled=zip_enabled_flag,
-                            timeout_sec=upload_timeout_sec,
-                            eta_total_sec=eta_total,
-                            min_total_sec=min_total_sec,
-                            max_total_sec=max_total_sec,
-                        )
-                        break
-                    except (_WorkerShutdown, _UploadCancelled):
-                        raise
-                    except Exception as part_err:
-                        err_code, _, err_retryable = _classify_error(str(part_err), timeout_sec=upload_timeout_sec)
-                        if (
-                            part_attempt < AUTO_PART_RETRIES
-                            and err_retryable
-                            and err_code in ("timeout", "network_error", "server_error", "rate_limit")
-                        ):
-                            retry_num = part_attempt + 1
-                            print(
-                                f"[Task #{task_id}] P{part_idx}/{total_parts} hit {err_code}; "
-                                f"auto-retry {retry_num}/{AUTO_PART_RETRIES} in {AUTO_RETRY_COOLDOWN_SEC}s...",
-                                flush=True,
-                            )
-                            if chat_id and status_msg_id:
-                                _tg_api_edit(
-                                    chat_id,
-                                    status_msg_id,
-                                    (
-                                        f"🔁 <b>در حال تلاش مجدد برای پارت {db.fa_num(part_idx)}</b>\n\n"
-                                        f"• کد: <code>#{task_id}</code>\n"
-                                        f"• فایل: <code>{db.escape_html(part_display_name)}</code>\n"
-                                        "در حال ارسال مجدد..."
-                                    ),
-                                    reply_markup=_inline_cancel_markup(task_id),
-                                )
-                            _sleep_cancellable(task_id, AUTO_RETRY_COOLDOWN_SEC)
-                            continue
-                        raise
+                part_seconds = _send_one_part_with_timeout(
+                    task_id=task_id,
+                    upload_path=str(upload_path),
+                    caption=part_caption,
+                    session_name=user_session,
+                    chat_id=chat_id,
+                    status_msg_id=status_msg_id,
+                    display_name=part_display_name,
+                    part_index=part_idx,
+                    total_parts=total_parts,
+                    part_size=part_size,
+                    total_size=file_size,
+                    parts_state=parts_state,
+                    original_size=original_size,
+                    zip_enabled=zip_enabled_flag,
+                    timeout_sec=upload_timeout_sec,
+                    eta_total_sec=eta_total,
+                    min_total_sec=min_total_sec,
+                    max_total_sec=max_total_sec,
+                )
 
+                task["auto_retries"] = 0
                 total_ul_duration += part_seconds
                 parts_state[str(part_idx)] = "done"
                 last_uploaded_part = part_idx
@@ -1162,6 +1177,40 @@ def process_task(task: Dict[str, Any]) -> None:
                     important=True,
                 )
         else:
+            prev_retries = int(task.get("auto_retries") or 0)
+            if prev_retries < AUTO_PART_RETRIES and code in ("timeout", "network_error", "server_error", "rate_limit", "unknown"):
+                next_retries = prev_retries + 1
+                backoff_sec = min(5.0 + prev_retries * 3.0, 25.0)
+                requeued = db.requeue_task_for_retry(
+                    task_id=task_id,
+                    parts_state=parts_state,
+                    total_parts=total_parts,
+                    ul_duration=total_ul_duration,
+                    auto_retries=next_retries,
+                    backoff_sec=backoff_sec,
+                    error_code=code,
+                    error_text=error_str,
+                )
+                if requeued:
+                    print(
+                        f"[Task #{task_id}] P{failed_part}/{total_parts} ({code}) requeued "
+                        f"for auto-retry {next_retries}/{AUTO_PART_RETRIES} in {backoff_sec:.0f}s",
+                        flush=True,
+                    )
+                    if chat_id and status_msg_id:
+                        _tg_api_edit(
+                            chat_id,
+                            status_msg_id,
+                            (
+                                f"📬 <b>در صف تلاش مجدد</b>\n\n"
+                                f"• کد: <code>#{task_id}</code>\n"
+                                f"• فایل: <code>{db.escape_html(display_name)}</code>\n"
+                                "آپلود موقتاً با اختلال روبه‌رو شد و به‌صورت خودکار دوباره در صف بررسی می‌شود."
+                            ),
+                            reply_markup=_inline_cancel_markup(task_id),
+                        )
+                    return
+
             parts_state[str(failed_part)] = "failed"
             done_cnt, failed_cnt, pending_cnt = db.count_parts_state(parts_state, total_parts)
             updated_retryable = db.mark_task_failed_retryable(

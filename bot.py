@@ -1839,6 +1839,8 @@ async def show_admin_queue(chat_id: int, edit_msg_id: Optional[int] = None) -> N
                 icon = "⏳"
             btn["text"] = f"{icon} #{tid} | {sz}{part_txt}"
             rows.append([btn])
+        if counts["failed_upload"] > 0:
+            rows.append([{"text": f"🔁 تلاش مجدد همه‌ی خطاها ({db.fa_num(counts['failed_upload'])})", "callback_data": "adm_q_retry_all", "style": "success"}])
         rows.append([
             {"text": "🔄 به‌روزرسانی", "callback_data": "adm_queue"},
             {"text": "🧹 پاک‌سازی اضافی", "callback_data": "adm_cleanup", "style": "danger"},
@@ -4871,6 +4873,41 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
         await show_admin_queue(event.chat_id, edit_msg_id=message.id)
         return
 
+    if data == "adm_q_retry_all":
+        if not is_admin:
+            await _ans("دسترسی ندارید.", alert=True)
+            return
+        requeued = db.retry_all_failed_tasks()
+        if not requeued:
+            await _ans("فایل ناموفقی برای تلاش مجدد وجود ندارد.", alert=True)
+            await show_admin_queue(event.chat_id, edit_msg_id=message.id)
+            return
+        for u in requeued:
+            tid = int(u["id"])
+            nm = u.get("stored_name") or u.get("file_name") or "file"
+            total_parts = max(int(u.get("total_parts") or 1), 1)
+            p_state = db.parse_parts_state(u.get("parts_state_json"), total_parts, int(u.get("uploaded_parts") or 0))
+            q_text = _format_queued_text(
+                tid, nm, u.get("queue_pos", 1), u.get("total_queued", 1),
+                int(u.get("file_size") or 0),
+                int(u.get("split_part_bytes") or 0),
+                total_parts, p_state,
+                original_size=int(u.get("original_size") or 0),
+                zip_enabled=bool(u.get("zip_enabled")),
+            )
+            t_chat_id = int(u.get("chat_id") or 0)
+            t_msg_id = int(u.get("status_msg_id") or 0)
+            _last_queue_texts[tid] = q_text
+            if t_chat_id and t_msg_id:
+                await bot_api_edit(
+                    t_chat_id, t_msg_id, q_text,
+                    reply_markup=get_task_cancel_kb(tid, "🛑 لغو از صف"),
+                    important=True,
+                )
+        await _ans(f"{db.fa_num(len(requeued))} فایل دوباره به صف اضافه شد.", alert=True)
+        await show_admin_queue(event.chat_id, edit_msg_id=message.id)
+        return
+
     if data == "adm_cleanup":
         if not is_admin:
             await _ans("دسترسی ندارید.", alert=True)
@@ -4980,11 +5017,12 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
                 important=True,
             )
         if message.id != t_msg_id:
-            if is_admin and "مدیریت فایل #" in (message.text or ""):
+            msg_txt = message.text or ""
+            if is_admin and f"فایل #{task_id}" in msg_txt and "جزئیات فایل #" not in msg_txt:
                 await show_admin_task_detail(event.chat_id, task_id, edit_msg_id=message.id)
-            elif is_admin and "جزئیات کاربر" in (message.text or ""):
+            elif is_admin and "جزئیات کاربر" in msg_txt:
                 await show_admin_user_detail(event.chat_id, owner_id, edit_msg_id=message.id)
-            elif is_admin and "صف آپلود" in (message.text or ""):
+            elif is_admin and "صف آپلود" in msg_txt:
                 await show_admin_queue(event.chat_id, edit_msg_id=message.id)
             else:
                 await show_my_files(event.chat_id, user_id, edit_msg_id=message.id)
@@ -5036,11 +5074,12 @@ async def _handle_callback_inner(event: events.CallbackQuery.Event, user_id: int
                 )
 
         if message.id != t_msg_id:
-            if is_admin and "مدیریت فایل #" in (message.text or ""):
+            msg_txt = message.text or ""
+            if is_admin and f"فایل #{task_id}" in msg_txt and "جزئیات فایل #" not in msg_txt:
                 await show_admin_task_detail(event.chat_id, task_id, edit_msg_id=message.id)
-            elif is_admin and "جزئیات کاربر" in (message.text or ""):
+            elif is_admin and "جزئیات کاربر" in msg_txt:
                 await show_admin_user_detail(event.chat_id, owner_id, edit_msg_id=message.id)
-            elif is_admin and "صف آپلود" in (message.text or ""):
+            elif is_admin and "صف آپلود" in msg_txt:
                 await show_admin_queue(event.chat_id, edit_msg_id=message.id)
             else:
                 await show_my_files(event.chat_id, user_id, edit_msg_id=message.id)

@@ -371,6 +371,8 @@ def init_db() -> None:
                 error_code       TEXT,
                 error_stage      TEXT,
                 error_text       TEXT,
+                auto_retries     INTEGER NOT NULL DEFAULT 0,
+                retry_after      REAL NOT NULL DEFAULT 0,
                 created_at       REAL NOT NULL,
                 dl_started_at    REAL,
                 queued_at        REAL,
@@ -404,6 +406,8 @@ def init_db() -> None:
         _ensure_column(conn, "tasks", "safe_mode", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "tasks", "zip_password", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "tasks", "last_part_at", "REAL NOT NULL DEFAULT 0")
+        _ensure_column(conn, "tasks", "auto_retries", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(conn, "tasks", "retry_after", "REAL NOT NULL DEFAULT 0")
         existing_task_cols = {
             r["name"] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()
         }
@@ -1108,7 +1112,7 @@ def claim_next_upload() -> Optional[Dict[str, Any]]:
                     "UPDATE tasks SET status = 'cancelled', zip_password = '', caption = '', file_path = NULL, finished_at = ? WHERE id = ?",
                     (now, r["id"]),
                 )
-            else:
+            elif float(r["retry_after"] or 0.0) <= now:
                 live_rows.append(r)
         if not live_rows:
             return None
@@ -1163,10 +1167,58 @@ def yield_task_to_queue(
                 current_part = 0,
                 parts_state_json = ?,
                 ul_duration = ?,
-                last_part_at = ?
+                last_part_at = ?,
+                auto_retries = 0,
+                retry_after = 0
             WHERE id = ? AND status = 'uploading' AND cancel_requested = 0 AND delete_requested = 0
             """,
             (int(total_parts), done_cnt, json.dumps(parts_state), float(ul_duration), now, int(task_id)),
+        )
+        return cur.rowcount > 0
+
+
+def requeue_task_for_retry(
+    task_id: int,
+    parts_state: Dict[str, str],
+    total_parts: int,
+    ul_duration: float,
+    auto_retries: int,
+    backoff_sec: float,
+    error_code: str,
+    error_text: str,
+) -> bool:
+    """Places a failed upload back into the queue with backoff so other users continue."""
+    now = time.time()
+    done_cnt, _, _ = count_parts_state(parts_state, total_parts)
+    with _tx() as conn:
+        cur = conn.execute(
+            """
+            UPDATE tasks
+            SET status = 'queued',
+                total_parts = ?,
+                uploaded_parts = ?,
+                current_part = 0,
+                parts_state_json = ?,
+                ul_duration = ?,
+                last_part_at = ?,
+                auto_retries = ?,
+                retry_after = ?,
+                error_code = ?,
+                error_text = ?
+            WHERE id = ? AND status = 'uploading' AND cancel_requested = 0 AND delete_requested = 0
+            """,
+            (
+                int(total_parts),
+                done_cnt,
+                json.dumps(parts_state),
+                float(ul_duration),
+                now,
+                int(auto_retries),
+                now + max(float(backoff_sec), 1.0),
+                error_code,
+                (error_text or "")[:1000],
+                int(task_id),
+            ),
         )
         return cur.rowcount > 0
 
@@ -1441,6 +1493,8 @@ def retry_failed_task(
                 error_code = NULL,
                 error_stage = NULL,
                 error_text = NULL,
+                auto_retries = 0,
+                retry_after = 0,
                 queued_at = ?,
                 finished_at = NULL
             WHERE id = ?
@@ -1452,6 +1506,49 @@ def retry_failed_task(
         updated["queue_pos"] = pos
         updated["total_queued"] = total
         return True, "requeued", updated
+
+
+def retry_all_failed_tasks() -> List[Dict[str, Any]]:
+    """Requeues all failed_upload tasks in FIFO order."""
+    now = time.time()
+    requeued: List[Dict[str, Any]] = []
+    with _tx() as conn:
+        rows = conn.execute(
+            "SELECT * FROM tasks WHERE status = 'failed_upload' ORDER BY id ASC"
+        ).fetchall()
+        for row in rows:
+            total_parts = max(int(row["total_parts"] or 1), 1)
+            state = parse_parts_state(row["parts_state_json"], total_parts, int(row["uploaded_parts"] or 0))
+            for k, v in state.items():
+                if v == "failed":
+                    state[k] = "pending"
+            done_cnt, _, _ = count_parts_state(state, total_parts)
+            conn.execute(
+                """
+                UPDATE tasks
+                SET status = 'queued',
+                    cancel_requested = 0,
+                    delete_requested = 0,
+                    failed_part = 0,
+                    uploaded_parts = ?,
+                    parts_state_json = ?,
+                    error_code = NULL,
+                    error_stage = NULL,
+                    error_text = NULL,
+                    auto_retries = 0,
+                    retry_after = 0,
+                    queued_at = ?,
+                    finished_at = NULL
+                WHERE id = ?
+                """,
+                (done_cnt, json.dumps(state), now, int(row["id"])),
+            )
+            updated = dict(conn.execute("SELECT * FROM tasks WHERE id = ?", (int(row["id"]),)).fetchone())
+            pos, total = _queue_position_on_conn(conn, int(row["id"]))
+            updated["queue_pos"] = pos
+            updated["total_queued"] = total
+            requeued.append(updated)
+    return requeued
 
 
 def request_cancel_or_delete(
