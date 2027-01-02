@@ -1189,7 +1189,7 @@ def process_task(task: Dict[str, Any]) -> None:
             if prev_retries < AUTO_PART_RETRIES and code in ("timeout", "network_error", "server_error", "rate_limit", "unknown"):
                 next_retries = prev_retries + 1
                 if code == "rate_limit":
-                    backoff_sec = min(30.0 + prev_retries * 20.0, 120.0)
+                    backoff_sec = min(180.0 + prev_retries * 120.0, 600.0)
                 else:
                     backoff_sec = min(5.0 + prev_retries * 3.0, 25.0)
                 requeued = db.requeue_task_for_retry(
@@ -1209,15 +1209,25 @@ def process_task(task: Dict[str, Any]) -> None:
                         flush=True,
                     )
                     if chat_id and status_msg_id:
-                        _tg_api_edit(
-                            chat_id,
-                            status_msg_id,
-                            (
+                        if code == "rate_limit":
+                            wait_min = max(int(round(backoff_sec / 60.0)), 1)
+                            retry_msg = (
+                                f"⏳ <b>در انتظار ادامه‌ی خودکار آپلود</b>\n\n"
+                                f"• کد: <code>#{task_id}</code>\n"
+                                f"• فایل: <code>{db.escape_html(display_name)}</code>\n"
+                                f"روبیکا موقتاً درخواست‌ها را محدود کرده؛ حدود {db.fa_num(wait_min)} دقیقه دیگر به‌صورت خودکار دوباره ادامه پیدا می‌کند."
+                            )
+                        else:
+                            retry_msg = (
                                 f"📬 <b>در صف تلاش مجدد</b>\n\n"
                                 f"• کد: <code>#{task_id}</code>\n"
                                 f"• فایل: <code>{db.escape_html(display_name)}</code>\n"
                                 "آپلود موقتاً با اختلال روبه‌رو شد و به‌صورت خودکار دوباره در صف بررسی می‌شود."
-                            ),
+                            )
+                        _tg_api_edit(
+                            chat_id,
+                            status_msg_id,
+                            retry_msg,
                             reply_markup=_inline_cancel_markup(task_id),
                         )
                     return
