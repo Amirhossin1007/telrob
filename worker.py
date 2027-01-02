@@ -512,6 +512,7 @@ def send_file_to_rubika(
 
     builtins.input = _no_input
     rub = RubikaClient(name=session_name, timeout=12)
+    rub.parse_mode = None
     try:
         rub.start()
         _patch_rubpy_upload(rub, timeout_sec=timeout_sec)
@@ -520,7 +521,7 @@ def send_file_to_rubika(
             flush=True,
         )
         t_upload = time.time()
-        result = rub.send_document("me", file_path, caption=cap)
+        result = rub.send_document("me", file_path, caption=cap, parse_mode=None)
         elapsed = max(time.time() - t_upload, 0.1)
         if result is None:
             raise RuntimeError("send_document returned None")
