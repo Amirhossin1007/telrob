@@ -511,8 +511,7 @@ def send_file_to_rubika(
         raise RuntimeError("AUTH_NOT_FOUND")
 
     builtins.input = _no_input
-    rub = RubikaClient(name=session_name, timeout=12)
-    rub.parse_mode = None
+    rub = RubikaClient(name=session_name, timeout=12, max_retries=2, parse_mode=None)
     try:
         rub.start()
         _patch_rubpy_upload(rub, timeout_sec=timeout_sec)
