@@ -2033,6 +2033,9 @@ async def fast_download(
     for _ in range(actual_connections):
         try:
             s = await client._borrow_exported_sender(dc_id)
+            if hasattr(s, "is_connected") and not s.is_connected():
+                await client._return_exported_sender(s)
+                continue
             senders.append(s)
         except Exception:
             break
@@ -2140,10 +2143,7 @@ async def fast_download(
         os.close(fd)
         for s in senders:
             try:
-                if failed[0] or cancel_event.is_set():
-                    await s.disconnect()
-                else:
-                    await client._return_exported_sender(s)
+                await client._return_exported_sender(s)
             except Exception:
                 pass
 
