@@ -108,6 +108,10 @@ ALREADY_COMPRESSED_EXTS = {
     ".apk", ".ipa", ".dmg", ".iso",
 }
 
+BLOCKED_RUBIKA_EXTS = {
+    ".apk", ".xapk", ".exe", ".msi", ".bat", ".cmd", ".sh",
+}
+
 pending_files: Dict[Tuple[int, int], Dict[str, Any]] = {}
 login_state: Dict[int, Dict[str, Any]] = {}
 edit_state: Dict[int, Dict[str, Any]] = {}
@@ -1137,6 +1141,8 @@ def _build_send_confirm_text(file_info: Dict[str, Any]) -> str:
         lines.extend(["", f"• پارت‌ها: {db.fa_num(total_parts)} پارت\n{summary}"])
         if force_split_on and file_size > db.AUTO_SPLIT_THRESHOLD_BYTES and zip_on and not is_zip and ext not in ALREADY_COMPRESSED_EXTS:
             lines.append("اگه بعد از فشرده‌سازی زیر 99MB بشه، یک‌جا ارسال می‌شه.")
+    if ext in BLOCKED_RUBIKA_EXTS:
+        lines.extend(["", "• روبیکا این پسوند را مستقیم قبول نمی‌کند؛ بهتر است با ZIP ارسال شود."])
 
     ul_timeout = int(g.get("upload_timeout_sec") or 60)
     avg_ul_speed = db.get_avg_upload_speed()
@@ -3583,13 +3589,14 @@ async def media_handler(event: events.NewMessage.Event):
                         reply_to_message_id=event.message.id,
                     )
                     return
+        ext_lower = Path(media_info["file_name"]).suffix.lower()
         file_info = {
             "media_type": media_info["media_type"],
             "caption": media_info["caption"],
             "file_size": file_size,
             "user_id": user_id,
             "file_name": db.safe_filename(media_info["file_name"]),
-            "zip_enabled": False if is_zip else bool(g["zip_enabled"]),
+            "zip_enabled": True if ext_lower in BLOCKED_RUBIKA_EXTS else (False if is_zip else bool(g["zip_enabled"])),
             "safe_mode": False,
             "split_enabled": (
                 True

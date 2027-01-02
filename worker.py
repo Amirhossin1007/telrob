@@ -104,6 +104,13 @@ def _remove_session_files(session_name: str) -> None:
 def _classify_error(error_str: str, timeout_sec: int = PART_UPLOAD_TIMEOUT_SEC) -> Tuple[str, str, bool]:
     low = (error_str or "").lower()
 
+    if any(k in low for k in ("امکان ارسال پیام با این پسوند", "پسوند وجود ندارد", "extension not allowed", "forbidden extension")):
+        return (
+            "file_type_blocked",
+            "روبیکا اجازه‌ی ارسال این پسوند (مثل APK) را نمی‌دهد. فایل را با گزینه‌ی فشرده‌سازی (ZIP) بفرستید.",
+            False,
+        )
+
     if any(
         k in low
         for k in (
@@ -1180,7 +1187,10 @@ def process_task(task: Dict[str, Any]) -> None:
             prev_retries = int(task.get("auto_retries") or 0)
             if prev_retries < AUTO_PART_RETRIES and code in ("timeout", "network_error", "server_error", "rate_limit", "unknown"):
                 next_retries = prev_retries + 1
-                backoff_sec = min(5.0 + prev_retries * 3.0, 25.0)
+                if code == "rate_limit":
+                    backoff_sec = min(30.0 + prev_retries * 20.0, 120.0)
+                else:
+                    backoff_sec = min(5.0 + prev_retries * 3.0, 25.0)
                 requeued = db.requeue_task_for_retry(
                     task_id=task_id,
                     parts_state=parts_state,
