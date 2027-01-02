@@ -2057,6 +2057,7 @@ async def fast_download(
     loop = asyncio.get_running_loop()
 
     pending_writes: set = set()
+    chunk_retries: Dict[int, int] = {}
 
     async def connection_worker(sender):
         while True:
@@ -2106,11 +2107,24 @@ async def fast_download(
                     failed_err[0] = e
                 print(f"[Download] Chunk {idx} FloodWait ({wait_s}s) too long.", flush=True)
                 return
+            except asyncio.TimeoutError:
+                tries = chunk_retries.get(idx, 0) + 1
+                chunk_retries[idx] = tries
+                if tries <= 3 and not cancel_event.is_set() and not failed[0]:
+                    print(f"[Download] Chunk {idx} timeout (retry {tries}/3); re-queuing chunk.", flush=True)
+                    chunk_queue.appendleft(idx)
+                    await asyncio.sleep(1.0)
+                    continue
+                failed[0] = True
+                if failed_err[0] is None:
+                    failed_err[0] = TimeoutError(f"Chunk {idx} timed out after {tries} retries")
+                print(f"[Download] Chunk {idx} timed out after {tries} retries.", flush=True)
+                return
             except Exception as e:
                 failed[0] = True
                 if failed_err[0] is None:
                     failed_err[0] = e
-                print(f"[Download] Chunk {idx} error: {e}", flush=True)
+                print(f"[Download] Chunk {idx} error: {type(e).__name__}: {e}", flush=True)
                 return
 
     workers = [
@@ -2481,7 +2495,7 @@ async def _run_single_download(task: Dict[str, Any]) -> None:
                 break
             except Exception as e:
                 done_event.set()
-                last_error = str(e)
+                last_error = str(e).strip() or type(e).__name__
                 await _stop_monitor(monitor_task)
                 if source_unavailable or cancel_event.is_set() or db.is_cancel_requested(task_id):
                     break
